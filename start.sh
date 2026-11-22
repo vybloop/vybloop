@@ -39,12 +39,99 @@ podman system migrate
 # lock mismatch". renumber rebuilds all lock assignments to match the DB. With
 # the boltdb backend this succeeds; we no longer hide its output, and fall back
 # to a full reset (images rebuild) only if it genuinely fails.
+# `podman system reset` deletes every volume along with the images, and named
+# volumes hold the projects' app data (databases, saves, uploads). So before a
+# reset, move each volume's directory out of graphRoot into VOLUME_STASH (a
+# sibling of storage/ on the same podman_storage volume, so `mv` is a rename:
+# instant, and it keeps the subuid ownership the files have inside containers),
+# with its labels saved beside it. Afterwards restore_volumes recreates each
+# volume and moves its directory back. Restoring runs on every start, so if
+# a start dies partway through, the next start finishes the job.
+PODMAN_ROOT="$(dirname "$STORAGE_ROOT")"
+VOLUME_STASH="$PODMAN_ROOT/loop-volume-stash"
+VOLUME_LEFTOVERS="$PODMAN_ROOT/loop-volume-leftovers"
+
+stash_volumes() {
+  [ -d "$STORAGE_ROOT/volumes" ] || return 0
+  mkdir -p "$VOLUME_STASH"
+  local dir name
+  for dir in "$STORAGE_ROOT/volumes"/*/; do
+    [ -d "$dir" ] || continue
+    dir="${dir%/}"
+    name="$(basename "$dir")"
+    if [ -e "$VOLUME_STASH/$name" ]; then
+      # Data from an earlier reset that couldn't be restored. Don't overwrite it;
+      # park this copy where restore won't pick it up, rather than lose it.
+      mkdir -p "$VOLUME_LEFTOVERS"
+      echo "[start] WARNING: $VOLUME_STASH/$name already exists; moving volume $name to $VOLUME_LEFTOVERS instead"
+      mv "$dir" "$VOLUME_LEFTOVERS/$name.$(date +%Y%m%d%H%M%S)" || true
+      continue
+    fi
+    # Labels tie a volume to its compose project (storage GC, Volumes UI). The
+    # DB may be what's broken, so this can fail; the data is kept either way.
+    timeout 30 podman volume inspect "$name" --format json > "$VOLUME_STASH/$name.json" 2>/dev/null \
+      || rm -f "$VOLUME_STASH/$name.json"
+    if mv "$dir" "$VOLUME_STASH/$name"; then
+      echo "[start] Set aside volume $name"
+    else
+      echo "[start] WARNING: could not set aside volume $name; the reset will delete it"
+    fi
+  done
+}
+
+restore_volumes() {
+  [ -d "$VOLUME_STASH" ] || return 0
+  step "Restoring volumes"
+  local dir name target mountpoint
+  local -a labels
+  for dir in "$VOLUME_STASH"/*/; do
+    [ -d "$dir" ] || continue
+    dir="${dir%/}"
+    name="$(basename "$dir")"
+    target="$STORAGE_ROOT/volumes/$name"
+    if podman volume exists "$name"; then
+      echo "[start] WARNING: volume $name already exists; its earlier data stays in $dir"
+      continue
+    fi
+    labels=()
+    if [ -f "$VOLUME_STASH/$name.json" ]; then
+      mapfile -d '' labels < <(node -e '
+        const [v] = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        for (const [k, val] of Object.entries(v?.Labels || {})) process.stdout.write(`--label\0${k}=${val}\0`);
+      ' "$VOLUME_STASH/$name.json" 2>/dev/null || true)
+    fi
+    if ! podman volume create "${labels[@]}" "$name" >/dev/null; then
+      echo "[start] WARNING: could not recreate volume $name; its data stays in $dir"
+      continue
+    fi
+    # Swap the new, empty directory for the saved one. rmdir only removes empty
+    # directories, so nothing is lost if podman ever puts something else there.
+    mountpoint="$(podman volume inspect "$name" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+    if [ "$mountpoint" = "$target/_data" ] && rmdir "$target/_data" "$target" && mv "$dir" "$target"; then
+      rm -f "$VOLUME_STASH/$name.json"
+      echo "[start] Restored volume $name"
+    else
+      podman volume rm "$name" >/dev/null 2>&1 || true
+      echo "[start] WARNING: could not restore volume $name; its data stays in $dir"
+    fi
+  done
+  local meta
+  for meta in "$VOLUME_STASH"/*.json; do
+    [ -e "$meta" ] && [ ! -d "${meta%.json}" ] && rm -f "$meta"
+  done
+  rmdir "$VOLUME_STASH" 2>/dev/null \
+    || echo "[start] WARNING: some volume data could not be restored; it is in $VOLUME_STASH"
+}
+
 step "Renumbering podman locks"
 if ! podman system renumber; then
-  echo "[start] 'podman system renumber' failed; performing full system reset (images will be rebuilt)..."
+  echo "[start] 'podman system renumber' failed; performing full system reset (images will be rebuilt, volume data is kept)..."
+  step "Resetting podman storage"
+  stash_volumes
   podman system reset --force 2>/dev/null || true
   podman system migrate
 fi
+restore_volumes
 
 # Clean up stale ephemeral state left by the previous run: libpod containers and
 # pods (recreated on demand by the agent and by compose).
