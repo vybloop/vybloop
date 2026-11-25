@@ -49,9 +49,13 @@ function commonEnv(projectId) {
   ];
 }
 
+// `--init` makes podman's catatonit PID 1 instead of the agent CLI. Orphans
+// (e.g. headless Chrome helpers whose launcher exited) are reparented to PID 1,
+// and the agent CLIs never reap children they didn't spawn, so without an init
+// they piled up as <defunct> zombies for the life of the sandbox.
 const AGENT_COMMANDS = {
   claude: (repoPath, projectId) => [
-    'podman', 'run', '--rm', '-it',
+    'podman', 'run', '--rm', '-it', '--init',
     '-v', `${repoPath}:/project`,
     '-v', '/claudeconfig:/claudeconfig',
     ...AGENTS_MOUNT,
@@ -70,7 +74,7 @@ const AGENT_COMMANDS = {
   // prompts would only get in the way — bypassing them is the Codex equivalent
   // of --dangerously-skip-permissions above.
   codex: (repoPath, projectId) => [
-    'podman', 'run', '--rm', '-it',
+    'podman', 'run', '--rm', '-it', '--init',
     '-v', `${repoPath}:/project`,
     '-v', '/claudeconfig:/claudeconfig',
     ...AGENTS_MOUNT,

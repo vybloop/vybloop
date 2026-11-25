@@ -1108,7 +1108,8 @@ const SESSION_COMMANDS = {
   // is built in agent-cli.js rather than being a fixed argv here.
   agent: agentCommand,
   shell: (repoPath) => [
-    'podman', 'run', '--rm', '-it',
+    // --init: catatonit reaps orphaned processes (see AGENT_COMMANDS).
+    'podman', 'run', '--rm', '-it', '--init',
     '-v', `${repoPath}:/project`,
     '-v', '/claudeconfig:/claudeconfig',
     // So `claude` / `codex` also work from the shell tab.

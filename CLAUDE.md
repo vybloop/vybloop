@@ -148,7 +148,7 @@ The project detail page embeds xterm.js terminals. Each terminal connects over W
 
 **What runs in the terminal**: The `agent` session type runs an agent CLI inside a `claude-inner` Podman container. Which CLI is the project's own `agentCli`, else `config.agentCli` (see "Agent CLI" below); with the default `"claude"`:
 ```
-podman run --rm -it \
+podman run --rm -it --init \
   -v <repoPath>:/project \
   -v /claudeconfig:/claudeconfig \
   --env CLAUDE_CONFIG_DIR=/claudeconfig \
@@ -161,6 +161,8 @@ podman run --rm -it \
   -w /project \
   claude-inner claude --dangerously-skip-permissions
 ```
+
+`--init` (agent and shell) makes podman's `catatonit` PID 1: orphans such as headless-Chrome helpers are reparented to PID 1, and the agent CLIs never reap them, so without it they accumulate as `<defunct>` zombies for the life of the sandbox.
 
 **Agent CLIs live on a volume, not in the image** — `backend/src/agent-toolchain.js` + `inner-container/install-agents.sh`. The `claude-inner` image is just Ubuntu + git/nano/zip/tzdata + Node (for projects and Loop's helper scripts) and symlinks `/usr/local/bin/{claude,codex}` → `/opt/loop/bin/`. Every agent and shell container mounts the podman volume `loop-agents` read-only at `/opt/loop` (`AGENTS_MOUNT`). Keeping the CLIs out of the image means updating them never invalidates image layers — the groundwork for per-project tool layers stacked on the base image.
 
