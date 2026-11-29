@@ -58,6 +58,14 @@ function install() {
   // $EDITOR for git to fall back on. Setting it here covers both, since they
   // share this file via GIT_CONFIG_GLOBAL.
   execFileSync('git', ['config', '--file', GIT_CONFIG_PATH, 'core.editor', 'nano']);
+  // Under the k8s runtime, Loop and the sandboxes run as host root, while repos
+  // carried over from the Docker setup are owned by its poduser (and agents'
+  // own files by root). Git refuses to work in a repo owned by someone else
+  // ("dubious ownership"), which would break every git operation there. Each
+  // sandbox already only sees its own repo, so trusting all is safe here.
+  if (process.env.LOOP_RUNTIME === 'k8s') {
+    execFileSync('git', ['config', '--file', GIT_CONFIG_PATH, '--replace-all', 'safe.directory', '*']);
+  }
   try { chmodSync(GIT_CONFIG_PATH, 0o666); } catch {}
 }
 

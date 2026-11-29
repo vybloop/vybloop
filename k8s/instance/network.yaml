@@ -1,6 +1,6 @@
-# Egress from sandboxes and stacks: the internet, cluster DNS, and this host
-# (where every app's hostPort and Loop itself listen), but not the rest of the
-# LAN or other private networks. Ingress is left open: published ports arrive
+# Egress from sandboxes and stacks: the internet, cluster DNS, this host (where
+# every app's hostPort and Loop itself listen) and this instance's own pods, but
+# not the rest of the LAN or other private networks. Ingress is left open: published ports arrive
 # from outside through hostPort. Pods using host networking aren't affected.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -17,6 +17,11 @@ spec:
             except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
     - to:
         - ipBlock: { cidr: __NODE_IP__/32 }
+    # Other pods of this instance: a hostPort connection to this host is
+    # redirected to the stack pod's own address, so without this an agent
+    # couldn't reach the app it's working on.
+    - to:
+        - podSelector: {}
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
           podSelector: { matchLabels: { k8s-app: kube-dns } }

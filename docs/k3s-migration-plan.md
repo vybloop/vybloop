@@ -479,3 +479,77 @@ Newest last. Written as the work happens.
     exec rights into `loop-infra`.
   - Loop's pod runs as root. Agent-created files are host-root-owned (stage 0,
     finding 4), and Loop's git operations must be able to modify them.
+- **Stage 4 done, 2026-11-29.** `runtime/k8s/stacks.js` (build with BuildKit →
+  one pod → wait, with heartbeats; Stop; ports; `kubectl logs -f` that
+  re-follows while the pod lives; cancel) and `runtime/k8s/storage.js`
+  (volumes as directories, deleted-project cleanup including registry
+  images), a **Stack manifest…** dialog (top-bar menu, project pages with a
+  compose file) that shows the translation and holds the host-networking
+  opt-in, `uninstall.sh`, and restoring stack state at startup under k8s
+  (stacks keep running across Loop restarts). **Verified on the test
+  instance with real projects** (imported from `data/` by mirror clone):
+  - `poker-3`, a legacy fixed `9880:8080`: built, started in 25 s, answers
+    on `127.0.0.1:9880` and the LAN address. Deleting the project removed the
+    stack and freed the port.
+  - `dbgos`: KVM inside the stack without privileges (QEMU runs `-accel kvm`
+    with the device mapped). `init: true` gives `/pause` as PID 1. The named
+    volume was seeded, persisted across Stop/Run (marker file), was refused
+    deletion while running (409), and was deleted after Stop.
+  - easbirdnet workstream (two services, `additional_contexts: service:`):
+    ordered builds, both volumes seeded, starts and serves.
+  - `zombie-dodger`: its last commit doesn't compile (a Go type error). The
+    build log shows that, and the project goes to `error`, as expected.
+  - Loop restart: all stacks and sandbox pods keep running, and Loop restores
+    their state. **Update agent CLIs**: about 21 s, new install swapped in,
+    sessions restarted, stacks untouched. Startup cleanup removed a deleted
+    project's registry image.
+  - Second instance `k3stest2`: `install.sh` refused a port range
+    overlapping `k3stest`'s, then ran alongside it. Its ServiceAccount can't
+    read or delete the other instance's pods, read secrets, or create pods
+    outside its namespace. `uninstall.sh --purge-root` removed it entirely
+    (including root-owned files) and left `k3stest` alone.
+  - NetworkPolicy from a sandbox: internet, npm and DNS work; this host
+    (Loop, apps) works; the LAN router and Docker bridge networks are
+    blocked.
+  Found and fixed:
+  - **Per-service restart policies.** With one pod-level policy, a one-shot
+    `restart: "no"` service (easbirdnet's `birdnet`) was restarted forever
+    next to an always-on one. Containers now carry their own `restartPolicy`
+    (`ContainerRestartRules`, beta and enabled on k3s 1.37) when it differs
+    from the pod's.
+  - **Sandboxes couldn't reach their app's port.** A connection to a
+    `hostPort` on this host is redirected to the stack pod's own address,
+    which the private-range block refused. The policy now allows the
+    instance's own pods.
+  - **Git "dubious ownership".** Under k8s, Loop and sandboxes are host root,
+    while migrated repos are owned by uid 1001, so git refuses to work in
+    them. The shared gitconfig sets `safe.directory=*` under the k8s runtime
+    (each sandbox only sees its own repo). This would have broken every git
+    operation after migration.
+  - Large images pay one extra pull: BuildKit pushes to the registry, then
+    containerd pulls (42 s for a 1 GB image here). Podman had no such step.
+    Acceptable for now; the alternative needs containerd's socket in the
+    builder.
+- **Stopped before Stage 5 (migration), as agreed.** Nothing about the Docker
+  instances has changed: they still run the old images. The changes that
+  reach them on their next rebuild are the runtime refactor (no behaviour
+  change), the message-buffer fix, and the `docker-compose` binary in the
+  image. The test instance `k3stest` is still running on port 9877
+  (`./uninstall.sh --instance k3stest --purge-root .k3s-test/k3stest` removes
+  it).
+
+## Before Stage 5 (for Tim)
+
+- **Rotate the GitHub PAT in `.env`.** It was printed in full into the
+  working session's output during the credential-helper test (see the
+  session notes).
+- Review the decision on root-owned files in `./data` (*Decisions needed*
+  above).
+- Parity under podman, unverified until a Docker rebuild: the refactor is
+  covered by argv tests and a boot test, but run the manual checklist once
+  (Stage 1 exit) after rebuilding one Docker instance, ideally tasha first.
+- Still to build in Stage 5: `install.sh --migrate-from-docker` (copy
+  `claude_config`, optional podman volumes with uid conversion), splitting the
+  two instances' `portRange`s (both are 22000-23000 today), and the GPU
+  manifest (`k8s/shared/nvidia.yaml`, which `install.sh` already applies when
+  present) for Stage 6.

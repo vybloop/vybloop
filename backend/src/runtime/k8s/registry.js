@@ -52,3 +52,12 @@ export async function deleteImage(image) {
   const res = await fetch(`http://${host}/v2/${repo}/manifests/${digest}`, { method: 'DELETE' });
   return res.ok || res.status === 404;
 }
+
+// Every repository in the registry (`registry` is `host[/prefix]`; only the
+// host is used).
+export async function catalog(registry) {
+  const host = registry.split('/')[0];
+  const res = await fetch(`http://${host}/v2/_catalog?n=10000`);
+  if (!res.ok) throw new Error(`registry: catalog → ${res.status}`);
+  return (await res.json()).repositories || [];
+}

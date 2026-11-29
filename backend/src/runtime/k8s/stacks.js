@@ -1,14 +1,289 @@
-// App stacks under k8s — Stage 4 (docs/k3s-migration-plan.md).
-const notYet = () => Object.assign(new Error('Running stacks under the k8s runtime is not implemented yet.'), { status: 501 });
+// App stacks under k8s: the compose file, translated (compose.js) into images
+// built on the cluster's BuildKit and one Pod per stack. The same contract as
+// the podman driver's `compose up --build -d` / `down` / `logs -f`, so the Run,
+// Stop, Restart and Logs code in server.js doesn't know which one it drives.
+import { spawn } from 'child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+import { connect } from 'net';
+import { getHostPort, getHostNetwork, getProjects } from '../../data.js';
+import { kubectl, getOrNull, spawnKubectl } from './kubectl.js';
+import { fillImages, stackPodName, isTranslateError } from './compose.js';
+import { stackPlan } from './stack-plan.js';
+import { capabilities } from './sessions.js';
+import { BUILDKIT_ADDR } from './sandbox.js';
 
-export async function prepareStackUp() {}
-export async function stackUp(id, repoPath, buf) {
-  buf.add('[loop] Running stacks under the k8s runtime is not implemented yet.');
-  throw notYet();
+const secs = (ms) => `${Math.round(ms / 1000)}s`;
+const HEARTBEAT_MS = 20_000;
+const START_TIMEOUT_MS = 15 * 60_000;
+
+// In-flight `up` per project id: the build (or wait) process to kill on cancel.
+const ups = new Map(); // id -> { proc, cancelled }
+
+class Cancelled extends Error {
+  constructor() { super('stack start cancelled'); this.cancelled = true; }
 }
-export async function cancelStackUp() {}
-export async function stackDown() {}
-export async function stackPorts() { return []; }
-export async function stackRunning() { return false; }
-export async function logStackState() {}
-export function followStackLogs() { return { stop() {} }; }
+
+function lines(chunk, state, onLine) {
+  state.pending += chunk.toString();
+  let nl;
+  while ((nl = state.pending.indexOf('\n')) !== -1) {
+    onLine(state.pending.slice(0, nl));
+    state.pending = state.pending.slice(nl + 1);
+  }
+}
+
+// Run a build step, streaming its output into the Logs buffer. Resolves to the
+// pushed image digest.
+function runBuild(id, entry, args, buf) {
+  return new Promise((resolve, reject) => {
+    const dir = mkdtempSync(join(tmpdir(), 'loop-stack-build-'));
+    const meta = join(dir, 'metadata.json');
+    const proc = spawn('buildctl', ['--addr', BUILDKIT_ADDR, 'build', '--progress=plain', ...args, '--metadata-file', meta], {
+      detached: true,
+    });
+    entry.proc = proc;
+    const state = { pending: '' };
+    proc.stdout.on('data', c => lines(c, state, l => buf.add(l)));
+    proc.stderr.on('data', c => lines(c, state, l => buf.add(l)));
+    proc.on('error', reject);
+    proc.on('close', (code, signal) => {
+      if (state.pending.trim()) buf.add(state.pending);
+      entry.proc = null;
+      let digest = null;
+      try { digest = JSON.parse(readFileSync(meta, 'utf8'))['containerimage.digest']; } catch {}
+      rmSync(dir, { recursive: true, force: true });
+      if (entry.cancelled) reject(new Cancelled());
+      else if (code === 0 && digest) resolve(digest);
+      else reject(new Error(signal ? `build killed by ${signal}` : `build exited with code ${code}`));
+    });
+  });
+}
+
+function buildArgs(build, repoPath, built) {
+  const context = build.context ? join(repoPath, build.context) : repoPath;
+  const dockerfile = join(context, build.dockerfile);
+  const args = [
+    '--frontend', 'dockerfile.v0',
+    '--local', `context=${context}`,
+    '--local', `dockerfile=${dirname(dockerfile)}`,
+    '--opt', `filename=${dockerfile.slice(dirname(dockerfile).length + 1)}`,
+    '--output', `type=image,name=${build.ref}:latest,push=true`,
+  ];
+  for (const [k, v] of Object.entries(build.args)) args.push('--opt', `build-arg:${k}=${v}`);
+  if (build.target) args.push('--opt', `target=${build.target}`);
+  for (const [name, src] of Object.entries(build.contexts)) {
+    if (src.local !== undefined) {
+      args.push('--local', `ctx-${name}=${join(repoPath, src.local)}`, '--opt', `context:${name}=local:ctx-${name}`);
+    } else if (src.service) {
+      args.push('--opt', `context:${name}=docker-image://${built[src.service]}`);
+    } else {
+      args.push('--opt', `context:${name}=docker-image://${src.image}`);
+    }
+  }
+  return args;
+}
+
+// The policy ConfigMap lists the projects allowed host networking (admission
+// policy, k8s/instance/policy.yaml). Synced from projects.json before any stack
+// that uses it starts.
+async function syncHostNetworkPolicy() {
+  const ids = (await getProjects()).map(p => p.id).filter(getHostNetwork);
+  await kubectl(['patch', 'configmap', 'loop-policy', '--type', 'merge', '-p',
+    JSON.stringify({ data: { hostNetworkProjects: ids.join(',') } })]);
+}
+
+async function pod(id) {
+  return getOrNull('pod', stackPodName(id));
+}
+
+function containerState(s) {
+  if (s.state?.running) return s.ready === false ? 'running (not ready)' : 'running';
+  if (s.state?.waiting) return `waiting: ${s.state.waiting.reason}${s.state.waiting.message ? ` (${s.state.waiting.message.slice(0, 160)})` : ''}`;
+  if (s.state?.terminated) return `exited (${s.state.terminated.exitCode}${s.state.terminated.reason ? `, ${s.state.terminated.reason}` : ''})`;
+  return 'unknown';
+}
+
+// One line per container, like the podman driver's `ps` summary; restarts and
+// the last exit code show crash loops a restart policy would otherwise hide.
+export async function logStackState(id, buf) {
+  try {
+    const p = await pod(id);
+    if (!p) {
+      buf.add('[loop]   (no stack pod yet: still building)');
+      return;
+    }
+    buf.add(`[loop]   pod ${p.metadata.name} · ${p.status?.phase || 'Pending'}`);
+    const statuses = [...(p.status?.initContainerStatuses || []), ...(p.status?.containerStatuses || [])];
+    if (statuses.length === 0) {
+      const cond = (p.status?.conditions || []).find(c => c.status === 'False' && c.message);
+      if (cond) buf.add(`[loop]   ${cond.reason}: ${cond.message}`);
+    }
+    for (const s of statuses) {
+      const last = s.lastState?.terminated;
+      const extra = s.restartCount > 0 ? ` · restarted ${s.restartCount}× (last exit code ${last?.exitCode ?? '?'})` : '';
+      buf.add(`[loop]   ${s.name} · ${containerState(s)} · ${s.image}${extra}`);
+    }
+  } catch (e) {
+    buf.add(`[loop]   Could not read the stack pod: ${e.message}`);
+  }
+}
+
+export async function prepareStackUp(id) {
+  await kubectl(['delete', 'pod', stackPodName(id), '--ignore-not-found', '--wait=true', '--grace-period=3'], { timeout: 120_000 })
+    .catch(() => {});
+}
+
+// Build every image, create the pod, and wait until its containers have
+// started (what `compose up -d` waits for). Throws on failure, with the reason
+// in the buffer; resolves to the time logs should be followed from.
+export async function stackUp(id, repoPath, buf) {
+  const started = Date.now();
+  const entry = { proc: null, cancelled: false };
+  ups.set(id, entry);
+  try {
+    let plan;
+    try {
+      plan = await stackPlan(id, repoPath, capabilities());
+    } catch (err) {
+      buf.add(`[loop] ${err.message}`);
+      if (isTranslateError(err)) buf.add(`[loop] (GET /api/projects/${id}/stack-manifest shows how the compose file translates)`);
+      throw err;
+    }
+    for (const w of plan.warnings) buf.add(`[loop] Note: ${w}`);
+    buf.add(`[loop] Starting stack: ${plan.pod.spec.containers.map(c => c.name).join(', ')} (HOST_PORT=${getHostPort(id)})`);
+
+    const built = {};
+    for (const b of plan.builds) {
+      if (entry.cancelled) throw new Cancelled();
+      buf.add(`[loop] Building ${b.service} (${b.context || '.'}/${b.dockerfile})`);
+      const digest = await runBuild(id, entry, buildArgs(b, repoPath, built), buf);
+      built[b.service] = `${b.ref}@${digest}`;
+    }
+    if (entry.cancelled) throw new Cancelled();
+
+    if (plan.pod.spec.hostNetwork) await syncHostNetworkPolicy();
+    await prepareStackUp(id);
+    await kubectl(['create', '-f', '-'], { input: fillImages(plan.pod, built) });
+    const logsSince = new Date().toISOString();
+
+    // Wait for every container to have started (or the pod to fail), with a
+    // heartbeat whenever that takes a while.
+    let lastBeat = Date.now();
+    while (true) {
+      if (entry.cancelled) throw new Cancelled();
+      const p = await pod(id);
+      const statuses = p?.status?.containerStatuses || [];
+      const initFailed = (p?.status?.initContainerStatuses || []).find(s => s.state?.terminated?.exitCode);
+      const stuck = [...(p?.status?.initContainerStatuses || []), ...statuses]
+        .find(s => /ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError/.test(s.state?.waiting?.reason || ''));
+      if (p?.status?.phase === 'Failed' || initFailed || stuck) {
+        buf.add(`[loop] The stack failed to start after ${secs(Date.now() - started)}:`);
+        await logStackState(id, buf);
+        throw new Error('stack failed to start');
+      }
+      if (statuses.length && statuses.every(s => s.state?.running || s.state?.terminated)) break;
+      if (Date.now() - started > START_TIMEOUT_MS) {
+        await logStackState(id, buf);
+        throw new Error('stack did not start in time');
+      }
+      if (Date.now() - lastBeat > HEARTBEAT_MS) {
+        lastBeat = Date.now();
+        buf.add(`[loop] Stack still starting: ${secs(Date.now() - started)} elapsed. State:`);
+        await logStackState(id, buf);
+      }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    buf.add(`[loop] Stack started in ${secs(Date.now() - started)}. State:`);
+    await logStackState(id, buf);
+    return logsSince;
+  } catch (err) {
+    if (err.cancelled) buf.add(`[loop] Stack start cancelled after ${secs(Date.now() - started)}`);
+    throw err;
+  } finally {
+    if (ups.get(id) === entry) ups.delete(id);
+  }
+}
+
+export async function cancelStackUp(id, buf) {
+  const entry = ups.get(id);
+  if (!entry) return;
+  entry.cancelled = true;
+  buf.add('[loop] Cancelling the in-progress stack start');
+  if (entry.proc) {
+    const exited = new Promise(r => entry.proc.once('close', r));
+    try { process.kill(-entry.proc.pid, 'SIGTERM'); } catch {}
+    await Promise.race([exited, new Promise(r => setTimeout(r, 5000))]);
+  }
+}
+
+export async function stackDown(id) {
+  await kubectl(['delete', 'pod', stackPodName(id), '--ignore-not-found', '--wait=true', '--grace-period=3'], { timeout: 120_000 });
+}
+
+function isListening(port, timeoutMs = 1000) {
+  return new Promise((resolve) => {
+    const sock = connect({ host: '127.0.0.1', port });
+    const done = (ok) => { sock.destroy(); resolve(ok); };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+// Published ports once the pod runs. A host-network stack publishes nothing; it
+// counts as published when something listens on HOST_PORT (Loop shares the
+// host's network, as under podman).
+export async function stackPorts(id) {
+  const p = await pod(id);
+  if (!p || p.status?.phase !== 'Running') return [];
+  if (p.spec.hostNetwork) {
+    const hostPort = getHostPort(id);
+    return hostPort && await isListening(hostPort) ? [{ containerPort: hostPort, protocol: 'tcp', hostPort }] : [];
+  }
+  return p.spec.containers.flatMap(c => (c.ports || [])
+    .filter(port => port.hostPort)
+    .map(port => ({ containerPort: port.containerPort, protocol: (port.protocol || 'TCP').toLowerCase(), hostPort: port.hostPort })));
+}
+
+export async function stackRunning(id) {
+  const phase = (await pod(id))?.status?.phase;
+  return phase === 'Running' || phase === 'Pending';
+}
+
+// `kubectl logs -f` over every container, as "<service> | <line>". The stream
+// ends whenever a container stops (a crash-looping one does constantly), so
+// it's restarted from where it ended while the pod exists.
+export function followStackLogs(id, repoPath, since, { onLine, onEnd }) {
+  let stopped = false;
+  let proc = null;
+  let from = since;
+  const name = stackPodName(id);
+  const start = () => {
+    const args = ['logs', '-f', name, '--all-containers', '--prefix', '--max-log-requests=20',
+      ...(from ? [`--since-time=${from}`] : [])];
+    proc = spawnKubectl(args);
+    const state = { pending: '' };
+    const onData = c => lines(c, state, (l) => {
+      const m = l.match(/^\[pod\/[^/]+\/([^\]]+)\] (.*)$/);
+      onLine(m ? `${m[1]} | ${m[2]}` : l);
+    });
+    proc.stdout.on('data', onData);
+    proc.stderr.on('data', onData);
+    proc.on('error', err => onLine(`[loop] Could not follow container logs: ${err.message}`));
+    proc.on('close', async (code, signal) => {
+      if (state.pending.trim()) onLine(state.pending);
+      if (stopped) return;
+      from = new Date().toISOString();
+      if (await stackRunning(id).catch(() => false)) {
+        setTimeout(() => { if (!stopped) start(); }, 2000);
+      } else {
+        onEnd(signal ? `signal ${signal}` : `exit code ${code}`);
+      }
+    });
+  };
+  onLine('[loop] Following container logs (kubectl logs -f)');
+  start();
+  return { stop() { stopped = true; proc?.kill(); } };
+}

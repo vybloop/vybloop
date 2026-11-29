@@ -1159,5 +1159,7 @@ server.on('error', err => {
 });
 server.listen(PORT, () => {
   console.log(`Loop server running on port ${PORT}`);
-  //restoreComposeStates().catch(console.error);
+  // Under k8s, stacks keep running while Loop restarts; pick their state back up.
+  // (Left off under podman, where it was disabled before the runtime split.)
+  if (runtime.name === 'k8s') restoreComposeStates().catch(console.error);
 });

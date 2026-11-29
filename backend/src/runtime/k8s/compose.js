@@ -171,7 +171,7 @@ export function translateStack(model, ctx) {
   const containers = [];
   const volumes = new Map(); // pod volume name -> volume spec
   const seeds = [];
-  const restarts = new Set();
+  const restarts = new Map(); // container -> its compose restart policy
   let hostNetwork = false;
   let kvm = false;
   let init = false;
@@ -241,10 +241,9 @@ export function translateStack(model, ctx) {
     if (env.length) c.env = env;
     if (s.user != null && s.user !== '') c.securityContext = userSecurity(s.user, where);
     if (s.init) init = true;
-    if (s.restart) {
-      if (!RESTART[s.restart.split(':')[0]]) fail(`${where}: restart "${s.restart}" is not supported`);
-      restarts.add(RESTART[s.restart.split(':')[0]]);
-    }
+    const restart = s.restart ? RESTART[s.restart.split(':')[0]] : 'Never';
+    if (!restart) fail(`${where}: restart "${s.restart}" is not supported`);
+    restarts.set(c, restart);
     if (s.healthcheck) {
       const p = probe(s.healthcheck, where);
       if (p) c.readinessProbe = p;
@@ -348,12 +347,13 @@ export function translateStack(model, ctx) {
   };
   builds.forEach(visit);
 
-  let restartPolicy = 'Never';
-  if (restarts.size === 1) [restartPolicy] = restarts;
-  else if (restarts.size > 1) {
-    restartPolicy = 'Always';
-    warnings.push(`services use different restart policies (${[...restarts].join(', ')}); the whole stack uses Always`);
-  }
+  // Each service keeps its own compose restart policy (a one-shot service with
+  // `restart: "no"` next to an always-on one must not be restarted with it).
+  // The pod gets the most permissive one, and containers that differ override
+  // it (per-container restartPolicy, Kubernetes' ContainerRestartRules).
+  const order = ['Never', 'OnFailure', 'Always'];
+  const restartPolicy = [...restarts.values()].reduce((a, b) => (order.indexOf(b) > order.indexOf(a) ? b : a), 'Never');
+  for (const [c, policy] of restarts) if (policy !== restartPolicy) c.restartPolicy = policy;
 
   // Every service name (and container name) resolves to the shared pod.
   if (!hostNetwork) {

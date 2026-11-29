@@ -1,6 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { iconMenu } from './icons.js';
 import './loop-volumes-dialog.js';
+import './loop-stack-dialog.js';
 import './loop-sandbox-dialog.js';
 
 const DEFAULT_TIMEZONE = 'America/Los_Angeles';
@@ -80,6 +81,7 @@ class LoopTopBar extends LitElement {
     _menuOpen: { state: true },
     _sandboxBusy: { state: true },
     _volumesOpen: { state: true },
+    _stackOpen: { state: true },
     _sandboxToolsOpen: { state: true },
   };
 
@@ -347,6 +349,7 @@ class LoopTopBar extends LitElement {
     this._menuOpen = false;
     this._sandboxBusy = '';
     this._volumesOpen = false;
+    this._stackOpen = false;
     this._sandboxToolsOpen = false;
     // Optimistic per-project pick, so the switch flips immediately instead of
     // waiting for the parent screen to refetch the project.
@@ -605,6 +608,12 @@ class LoopTopBar extends LitElement {
                   class="menu-item"
                   @click=${() => { this._menuOpen = false; this._volumesOpen = true; }}
                 >Manage volumes…</button>
+                ${this.project?.hasCompose ? html`
+                  <button
+                    class="menu-item"
+                    @click=${() => { this._menuOpen = false; this._stackOpen = true; }}
+                  >Stack manifest…</button>
+                ` : ''}
               </div>
             ` : ''}
           </div>
@@ -695,6 +704,12 @@ class LoopTopBar extends LitElement {
           .projectId=${this.project?.id ?? null}
           @close=${() => { this._volumesOpen = false; }}
         ></loop-volumes-dialog>
+      ` : ''}
+      ${this._stackOpen && this.project ? html`
+        <loop-stack-dialog
+          .project=${this.project}
+          @close=${() => { this._stackOpen = false; }}
+        ></loop-stack-dialog>
       ` : ''}
     `;
   }

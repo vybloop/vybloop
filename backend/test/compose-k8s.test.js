@@ -185,9 +185,11 @@ test('command, entrypoint, healthcheck and restart policies', () => {
     exec: { command: ['sh', '-c', 'curl -f localhost:8080'] }, periodSeconds: 10, timeoutSeconds: 90, failureThreshold: 5,
   });
   assert.equal(plan.pod.spec.restartPolicy, 'OnFailure');
-  const mixed = translateStack(model({ a: svc({ restart: 'no' }), b: svc({ restart: 'always' }) }), ctx());
+  const mixed = translateStack(model({ a: svc({ restart: 'no' }), b: svc({ restart: 'always' }), c: svc() }), ctx());
   assert.equal(mixed.pod.spec.restartPolicy, 'Always');
-  assert.match(mixed.warnings[0], /different restart policies/);
+  assert.deepEqual(mixed.pod.spec.containers.map(c => c.restartPolicy), ['Never', undefined, 'Never'],
+    'one-shot services keep restart: no next to an always-on one');
+  assert.deepEqual(mixed.warnings, []);
 });
 
 test('long project ids give valid, distinct pod names', () => {
