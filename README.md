@@ -9,17 +9,12 @@ A vibe coding IDE: sandboxed Claude Code (or Codex) agents per project, plus a w
 VybLoop runs on a single-node [k3s](https://k3s.io) on the host (Linux).
 
 ```sh
-cp .env.example .env    # optional: fill in what you need (see below)
 ./install.sh
 ```
 
-Open http://localhost:9876 (set `PORT` in `.env`, or pass `--port`, to change it).
+Then open http://localhost:9876.
 
-If k3s isn't installed yet, `install.sh` prints the commands to install it (they need sudo, once) and stops; rerun it afterwards. It also needs root's inotify limit raised, because Loop and every sandbox share it (it prints that command too):
-
-```sh
-echo 'fs.inotify.max_user_instances = 8192' | sudo tee /etc/sysctl.d/90-loop.conf && sudo sysctl --system
-```
+On a new machine `install.sh` first asks for a few settings (the port, and optionally a GitHub token and agent API keys; Enter keeps the default) and saves them to `.env`. Then it lists the host setup it needs, asks once, and does it with sudo, printing each command: install k3s, raise root's inotify limit (Loop and every sandbox share it), and with an NVIDIA GPU install nvidia-container-toolkit. `./install.sh --yes` skips the questions and uses the defaults. To change a setting later, edit `.env` and rerun `./install.sh`.
 
 The first install takes a few minutes while the sandbox base image builds and the agent CLIs install. `install.sh` is idempotent: rerun it to update. Project data lives in `./data` and the rest of the instance's state (agent config and logins, agent CLIs, app volumes) in `./state`.
 

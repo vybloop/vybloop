@@ -3,12 +3,19 @@
 # docs/k3s-migration-plan.md). Safe to rerun: every step is idempotent, and it
 # leaves other instances on the cluster alone.
 #
-#   ./install.sh [--instance NAME] [--root DIR] [--port PORT] [--only-loop]
+#   ./install.sh [--instance NAME] [--root DIR] [--port PORT] [--yes] [--only-loop]
 #
 #   --instance   instance name (default: this checkout's directory name)
-#   --root       directory holding data/ and state/ (default: this checkout)
+#   --root       directory holding data/, state/ and .env (default: this checkout)
 #   --port       port Loop serves on (default: PORT from .env, else 9876)
+#   --yes, -y    don't ask: keep the default settings and run the host setup
 #   --only-loop  rebuild and roll out Loop's image only (what dev.sh does)
+#
+# On a new machine it sets the host up first, after showing what it will do
+# and asking once: k3s (with Loop's registry configured), root's inotify limit
+# and, with an NVIDIA GPU, nvidia-container-toolkit. Those steps use sudo, and
+# each command is printed before it runs. Without a .env it asks for the few
+# settings there are (Enter keeps the default) and writes one.
 #
 # Environment:
 #   LOOP_NO_GPU      set to install without GPU support on a machine with one.
@@ -16,9 +23,6 @@
 #                    http://mirrors.edge.kernel.org/ubuntu, when
 #                    archive.ubuntu.com is unreachable. Baked into that image.
 #   KUBECONFIG       defaults to ~/.kube/config.
-#
-# Never runs sudo itself: host setup it needs (k3s, the inotify limit, the
-# NVIDIA toolkit) it checks for and prints the commands.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")" && pwd)
@@ -27,13 +31,15 @@ INSTANCE=""
 ROOT=""
 PORT_ARG=""
 ONLY_LOOP=0
+YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --instance) INSTANCE=$2; shift 2 ;;
     --root) ROOT=$2; shift 2 ;;
     --port) PORT_ARG=$2; shift 2 ;;
+    --yes|-y) YES=1; shift ;;
     --only-loop) ONLY_LOOP=1; shift ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -43,13 +49,6 @@ INSTANCE=$(slug "${INSTANCE:-$(basename "$REPO")}")
 ROOT=$(cd "${ROOT:-$REPO}" 2>/dev/null && pwd) || { echo "--root directory does not exist" >&2; exit 1; }
 DATA_ROOT="$ROOT/data"
 STATE_ROOT="$ROOT/state"
-ENV_FILE="$ROOT/.env"
-[ -f "$ENV_FILE" ] || ENV_FILE="$REPO/.env"
-# Prints KEY's value from .env, or nothing. Always succeeds: under set -e a
-# failing $(env_value …) would end the script silently (e.g. with no .env).
-env_value() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed -E 's/^"(.*)"$/\1/'; }
-PORT=${PORT_ARG:-$(env_value PORT)}
-PORT=${PORT:-9876}
 REGISTRY=127.0.0.1:5005
 PREFIX="$REGISTRY/loop/$INSTANCE"
 WORK_NS="loop-$INSTANCE-work"
@@ -58,6 +57,8 @@ BUILDCTL="$REPO/bin/buildctl"
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 die() { printf '\033[31merror: %s\033[0m\n' "$*" >&2; exit 1; }
+# Interactive unless --yes, or when there's no terminal to ask on.
+interactive() { [ "$YES" = 0 ] && [ -t 0 ] && [ -t 1 ]; }
 
 render() { # file → stdout, with this instance's values
   sed -e "s|__INSTANCE__|$INSTANCE|g" -e "s|__DATA_ROOT__|$DATA_ROOT|g" -e "s|__STATE_ROOT__|$STATE_ROOT|g" \
@@ -67,75 +68,176 @@ render() { # file → stdout, with this instance's values
       -e "s|__GPU_COUNT__|${GPU_COUNT:-0}|g" "$1"
 }
 
+# ── Settings (.env) ──────────────────────────────────────────────────────────
+ENV_FILE="$ROOT/.env"
+[ -f "$ENV_FILE" ] || [ ! -f "$REPO/.env" ] || ENV_FILE="$REPO/.env"
+# Prints KEY's value from .env, or nothing. Always succeeds: under set -e a
+# failing $(env_value …) would end the script silently (e.g. with no .env).
+env_value() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed -E 's/^"(.*)"$/\1/'; }
+set_env() { # KEY VALUE: set (or uncomment) KEY in $ENV_FILE
+  local tmp; tmp=$(mktemp)
+  awk -v k="$1" -v v="$2" 'BEGIN{done=0} $0 ~ "^#?"k"=" && !done {print k"="v; done=1; next} {print} END{if(!done) print k"="v}' "$ENV_FILE" > "$tmp"
+  cat "$tmp" > "$ENV_FILE"; rm -f "$tmp"
+}
+port_in_use() { ss -ltnH "sport = :$1" 2>/dev/null | grep -q .; }
+ask() { # VAR PROMPT DEFAULT [secret]
+  local reply
+  if [ -n "${4:-}" ]; then read -rsp "  $2${3:+ [$3]}: " reply; echo; else read -rp "  $2${3:+ [$3]}: " reply; fi
+  printf -v "$1" '%s' "${reply:-$3}"
+}
+if [ ! -f "$ENV_FILE" ] && [ "$ONLY_LOOP" = 0 ]; then
+  step "Settings"
+  port=${PORT_ARG:-9876}
+  github="" anthropic="" openai=""
+  if interactive; then
+    echo "  There's no .env yet, so here are the settings (Enter keeps the default)."
+    echo "  They're saved to $ENV_FILE; edit it and rerun ./install.sh to change them."
+    echo
+    while :; do
+      ask port "Port for Loop's web page" "$port"
+      [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || { echo "    not a port number"; port=9876; continue; }
+      port_in_use "$port" && { echo "    something is already listening on $port; pick another"; continue; }
+      break
+    done
+    echo "  The next ones are optional; you can also set them up later."
+    ask github "GitHub token, to push and use private repos (or set it in Loop's settings)" "" secret
+    ask anthropic "Anthropic API key (or log in to Claude from the agent tab)" "" secret
+    ask openai "OpenAI API key, for Codex (or log in from the agent tab)" "" secret
+  else
+    port_in_use "$port" && die "port $port is taken; pass --port PORT"
+  fi
+  if [ -f "$REPO/.env.example" ]; then cp "$REPO/.env.example" "$ENV_FILE"; else : > "$ENV_FILE"; fi
+  chmod 600 "$ENV_FILE"
+  set_env PORT "$port"
+  [ -z "$github" ] || set_env GITHUB_TOKEN "$github"
+  [ -z "$anthropic" ] || set_env ANTHROPIC_API_KEY "$anthropic"
+  [ -z "$openai" ] || set_env OPENAI_API_KEY "$openai"
+  note "wrote $ENV_FILE (port $port${github:+, GitHub token}${anthropic:+, Anthropic key}${openai:+, OpenAI key})"
+fi
+PORT=${PORT_ARG:-$(env_value PORT)}
+PORT=${PORT:-9876}
+
 # ── Host setup ───────────────────────────────────────────────────────────────
-# Loop and every pod run as root (or in a user namespace charged to root), so
-# they share root's inotify instances with everything else root runs on the
-# host. Ubuntu's default of 128 is often already used up, and Loop's file
-# watchers (and agents' dev servers) then fail with EMFILE.
-INOTIFY=$(cat /proc/sys/fs/inotify/max_user_instances)
-INOTIFY_FIX="echo 'fs.inotify.max_user_instances = 8192' | sudo tee /etc/sysctl.d/90-loop.conf && sudo sysctl --system"
-NEED_TOOLKIT=0
-if [ -z "${LOOP_NO_GPU:-}" ] && command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 \
-    && ! command -v nvidia-container-runtime >/dev/null; then
-  NEED_TOOLKIT=1
+# Everything here needs root. It collects what's missing, shows it, asks once,
+# then runs each command with sudo, printing it first.
+SUDO=sudo
+[ "$(id -u)" = 0 ] && SUDO=""
+run() { printf '    \033[2m$ %s\033[0m\n' "$*"; "$@"; }
+sudo_sh() { printf '    \033[2m$ %s\033[0m\n' "$1"; ${SUDO:-} sh -c "$1"; }  # shown as run by root
+
+K3S_CONFIG=/etc/rancher/k3s/config.yaml
+K3S_REGISTRIES=/etc/rancher/k3s/registries.yaml
+REGISTRY_ENTRY='  "127.0.0.1:5005":
+    endpoint: ["http://127.0.0.1:5005"]'
+has_gpu() { [ -z "${LOOP_NO_GPU:-}" ] && command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; }
+k3s_installed() { command -v k3s >/dev/null; }
+cluster_reachable() { kubectl get nodes >/dev/null 2>&1; }
+
+wait_for_cluster() {
+  note "waiting for k3s to come up..."
+  for _ in $(seq 60); do cluster_reachable && break; sleep 2; done
+  cluster_reachable || die "k3s didn't come up; see: sudo journalctl -u k3s"
+  kubectl wait node --all --for=condition=Ready --timeout=180s >/dev/null || die "the k3s node isn't Ready; see: kubectl describe nodes"
+}
+
+do_toolkit() {
+  command -v apt-get >/dev/null || die "install nvidia-container-toolkit for this distribution, then rerun:
+    https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+  Or install without GPU support: LOOP_NO_GPU=1 ./install.sh"
+  sudo_sh "curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor --yes -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg"
+  sudo_sh "curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' > /etc/apt/sources.list.d/nvidia-container-toolkit.list"
+  run ${SUDO:-} apt-get update -q
+  run ${SUDO:-} apt-get install -y -q nvidia-container-toolkit
+}
+do_inotify() {
+  sudo_sh "echo 'fs.inotify.max_user_instances = 8192' > /etc/sysctl.d/90-loop.conf"
+  run ${SUDO:-} sysctl -q -w fs.inotify.max_user_instances=8192
+}
+do_k3s() {
+  run ${SUDO:-} mkdir -p /etc/rancher/k3s
+  if [ ! -f "$K3S_CONFIG" ]; then
+    sudo_sh "printf '%s\n' 'disable: [traefik, servicelb]' 'write-kubeconfig-mode: \"0600\"' > $K3S_CONFIG"
+  fi
+  do_registry_file
+  # The installer uses sudo itself when it isn't root.
+  printf '    \033[2m$ curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -\033[0m\n'
+  curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -
+}
+do_registry_file() {
+  if [ ! -f "$K3S_REGISTRIES" ]; then
+    sudo_sh "printf 'mirrors:\n%s\n' '$REGISTRY_ENTRY' > $K3S_REGISTRIES"
+  elif grep -q '^mirrors:' "$K3S_REGISTRIES"; then
+    sudo_sh "sed -i '/^mirrors:/a\\  \"127.0.0.1:5005\":\\n    endpoint: [\"http://127.0.0.1:5005\"]' $K3S_REGISTRIES"
+  else
+    sudo_sh "printf 'mirrors:\n%s\n' '$REGISTRY_ENTRY' >> $K3S_REGISTRIES"
+  fi
+}
+do_restart_k3s() { run ${SUDO:-} systemctl restart k3s; }
+do_kubeconfig() {
+  mkdir -p "$(dirname "$KUBECONFIG")"
+  if [ -f "$KUBECONFIG" ]; then
+    run cp "$KUBECONFIG" "$KUBECONFIG.bak-$(date +%Y%m%d%H%M%S)"
+  fi
+  run ${SUDO:-} install -o "$(id -u)" -g "$(id -g)" -m 600 /etc/rancher/k3s/k3s.yaml "$KUBECONFIG"
+}
+
+if [ "$ONLY_LOOP" = 0 ]; then
+  step "Checking the host"
+  plan=() desc=()
+  add() { plan+=("$1"); desc+=("$2"); }
+  NEW_TOOLKIT=0
+  if has_gpu && ! command -v nvidia-container-runtime >/dev/null; then
+    add do_toolkit "Install nvidia-container-toolkit, so pods can use the NVIDIA GPU (from NVIDIA's apt repository)"
+    NEW_TOOLKIT=1
+  fi
+  inotify=$(cat /proc/sys/fs/inotify/max_user_instances)
+  if [ "$inotify" -lt 8192 ]; then
+    add do_inotify "Raise root's inotify limit from $inotify to 8192 (Loop and every pod share it), in /etc/sysctl.d/90-loop.conf"
+  fi
+  if ! k3s_installed; then
+    add do_k3s "Install k3s (stable channel), with Traefik and the service load balancer off and Loop's local registry (127.0.0.1:5005) allowed over HTTP"
+    add do_kubeconfig "Copy k3s's admin kubeconfig to $KUBECONFIG, so kubectl works without sudo"
+  else
+    restart=0
+    if ! grep -qs '127.0.0.1:5005' "$K3S_REGISTRIES"; then
+      add do_registry_file "Allow Loop's local registry (127.0.0.1:5005) over HTTP in $K3S_REGISTRIES"
+      restart=1
+    fi
+    # k3s registers the NVIDIA runtime only when it finds the toolkit at startup.
+    [ "$NEW_TOOLKIT" = 1 ] && restart=1
+    [ "$restart" = 1 ] && add do_restart_k3s "Restart k3s to pick that up"
+    if ! cluster_reachable; then
+      add do_kubeconfig "Copy k3s's admin kubeconfig to $KUBECONFIG, so kubectl works without sudo"
+    fi
+  fi
+
+  if [ ${#plan[@]} = 0 ]; then
+    note "ready"
+  else
+    echo "  This machine needs some setup first. install.sh will:"
+    for i in "${!desc[@]}"; do printf '    %d. %s\n' $((i + 1)) "${desc[$i]}"; done
+    if [ -n "$SUDO" ]; then echo "  These need root, so sudo may ask for your password."; fi
+    if interactive; then
+      read -rp "  Go ahead? [Y/n] " reply
+      case "$reply" in ''|y|Y|yes|Yes) ;; *) echo "  Nothing changed."; exit 1 ;; esac
+    elif [ "$YES" = 0 ]; then
+      die "not running host setup without a terminal to confirm it; rerun with --yes"
+    fi
+    for i in "${!plan[@]}"; do
+      step "${desc[$i]}"
+      "${plan[$i]}"
+    done
+    wait_for_cluster
+  fi
 fi
 
 # ── Cluster ──────────────────────────────────────────────────────────────────
 step "Checking the cluster"
-if ! kubectl get nodes >/dev/null 2>&1; then
-  if command -v k3s >/dev/null; then
-    die "k3s is installed but kubectl can't reach it with KUBECONFIG=$KUBECONFIG.
-    Copy the admin kubeconfig:  mkdir -p ~/.kube && sudo install -o \"\$USER\" -m 600 /etc/rancher/k3s/k3s.yaml ~/.kube/config"
+if ! cluster_reachable; then
+  if k3s_installed; then
+    die "kubectl can't reach k3s with KUBECONFIG=$KUBECONFIG. Rerun ./install.sh without --only-loop to set that up."
   fi
-  echo "This host needs some setup first. It needs sudo; run it, then rerun ./install.sh."
-  n=1
-  if [ "$NEED_TOOLKIT" = 1 ]; then
-    cat <<'MSG'
-
-1. This machine has an NVIDIA GPU but no nvidia-container-toolkit. Install it
-   before k3s (k3s registers the NVIDIA runtime only if it finds the toolkit
-   when it starts):
-   https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
-   (Or skip GPU support: LOOP_NO_GPU=1 ./install.sh)
-MSG
-    n=2
-  fi
-  if [ "$INOTIFY" -lt 8192 ]; then
-    printf "\n%s. Raise root's inotify limit (Loop and every pod share it; it is %s now):\n\n  %s\n" "$n" "$INOTIFY" "$INOTIFY_FIX"
-    n=$((n + 1))
-  fi
-  printf '\n%s. Install k3s:\n\n' "$n"
-  cat <<'MSG'
-  sudo mkdir -p /etc/rancher/k3s
-  sudo tee /etc/rancher/k3s/config.yaml >/dev/null <<'CFG'
-disable: [traefik, servicelb]
-write-kubeconfig-mode: "0600"
-CFG
-  sudo tee /etc/rancher/k3s/registries.yaml >/dev/null <<'CFG'
-mirrors:
-  "127.0.0.1:5005":
-    endpoint: ["http://127.0.0.1:5005"]
-CFG
-  curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -
-  mkdir -p ~/.kube && sudo install -o "$USER" -m 600 /etc/rancher/k3s/k3s.yaml ~/.kube/config
-MSG
-  exit 1
-fi
-if [ "$INOTIFY" -lt 8192 ]; then
-  die "fs.inotify.max_user_instances is $INOTIFY; Loop needs more (pods share root's). Raise it with:
-    $INOTIFY_FIX"
-fi
-# Loop's images come from the local registry over plain HTTP; without this k3s
-# pulls them over HTTPS and every pod fails with ErrImagePull.
-if ! grep -qs '127.0.0.1:5005' /etc/rancher/k3s/registries.yaml; then
-  die "k3s isn't set up to pull from Loop's local registry (/etc/rancher/k3s/registries.yaml). Add it and restart k3s:
-    sudo tee -a /etc/rancher/k3s/registries.yaml >/dev/null <<'CFG'
-mirrors:
-  \"127.0.0.1:5005\":
-    endpoint: [\"http://127.0.0.1:5005\"]
-CFG
-    sudo systemctl restart k3s
-  (If the file already has a mirrors: section, add the entry under it instead.)"
+  die "k3s isn't installed. Run ./install.sh without --only-loop first."
 fi
 NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 note "node $(kubectl get nodes -o jsonpath='{.items[0].metadata.name}') ($NODE_IP), $(kubectl version -o json | sed -n 's/.*"gitVersion": "\(v[^"]*\)".*/\1/p' | tail -1)"
@@ -157,37 +259,51 @@ fi
 # exposes what NVIDIA_VISIBLE_DEVICES names. k3s creates the RuntimeClass even
 # without the toolkit, so check it for real: run nvidia-smi in a pod.
 GPU_COUNT=0
-if [ "$ONLY_LOOP" = 0 ] && [ -z "${LOOP_NO_GPU:-}" ] && command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+if [ "$ONLY_LOOP" = 0 ] && has_gpu; then
   step "NVIDIA GPU"
   gpus=$(nvidia-smi -L | grep -c '^GPU ')
-  command -v nvidia-container-runtime >/dev/null || die "found $gpus NVIDIA GPU(s) but not nvidia-container-toolkit. Install it
-    (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
-    then restart k3s so it registers the NVIDIA runtime:  sudo systemctl restart k3s
+  command -v nvidia-container-runtime >/dev/null || die "found $gpus NVIDIA GPU(s) but not nvidia-container-toolkit; rerun ./install.sh to install it.
   Or install without GPU support: LOOP_NO_GPU=1 ./install.sh"
-  kubectl -n loop-infra delete pod gpu-check --ignore-not-found --wait=true >/dev/null
-  kubectl -n loop-infra apply -f - >/dev/null <<'POD'
+  gpu_check() { # → 0 when nvidia-smi works in a pod; sets $why otherwise
+    kubectl -n loop-infra delete pod gpu-check --ignore-not-found --wait=true >/dev/null
+    kubectl -n loop-infra apply -f - >/dev/null <<'POD'
 {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "gpu-check", "namespace": "loop-infra"},
  "spec": {"restartPolicy": "Never", "runtimeClassName": "nvidia",
   "containers": [{"name": "gpu-check", "image": "docker.io/library/ubuntu:24.04", "command": ["nvidia-smi", "-L"],
    "env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"}, {"name": "NVIDIA_DRIVER_CAPABILITIES", "value": "utility"}]}]}}
 POD
-  for _ in $(seq 90); do # up to 3 min, mostly the image pull
-    case "$(kubectl -n loop-infra get pod gpu-check -o jsonpath='{.status.phase}')" in Succeeded|Failed) break ;; esac
-    # A missing or broken runtime doesn't fix itself; don't wait it out.
-    kubectl -n loop-infra get events --field-selector involvedObject.name=gpu-check,reason=FailedCreatePodSandBox -o name | grep -q . && break
-    sleep 2
-  done
-  check=$(kubectl -n loop-infra logs gpu-check 2>/dev/null || true)
-  if ! grep -q '^GPU ' <<<"$check"; then
-    why=$( { printf '%s\n' "$check"; kubectl -n loop-infra get events --field-selector involvedObject.name=gpu-check \
-      -o jsonpath='{range .items[*]}{.message}{"\n"}{end}'; } | grep . | tail -1 | sed 's/^/    /')
+    for _ in $(seq 90); do # up to 3 min, mostly the image pull
+      case "$(kubectl -n loop-infra get pod gpu-check -o jsonpath='{.status.phase}')" in Succeeded|Failed) break ;; esac
+      # A missing or broken runtime doesn't fix itself; don't wait it out.
+      kubectl -n loop-infra get events --field-selector involvedObject.name=gpu-check,reason=FailedCreatePodSandBox -o name | grep -q . && break
+      sleep 2
+    done
+    local out; out=$(kubectl -n loop-infra logs gpu-check 2>/dev/null || true)
+    why=$( { printf '%s\n' "$out"; kubectl -n loop-infra get events --field-selector involvedObject.name=gpu-check \
+      -o jsonpath='{range .items[*]}{.message}{"\n"}{end}'; } | grep . | tail -1 || true)
     kubectl -n loop-infra delete pod gpu-check --ignore-not-found >/dev/null
-    die "a pod with the nvidia runtime couldn't use the GPU:
-$why
-  If nvidia-container-toolkit was installed after k3s started, restart k3s:  sudo systemctl restart k3s
+    grep -q '^GPU ' <<<"$out"
+  }
+  if ! gpu_check; then
+    # The usual cause: the toolkit was installed after k3s started, and k3s only
+    # registers the NVIDIA runtime at startup.
+    if grep -q 'no runtime for "nvidia"' <<<"$why"; then
+      step "Restart k3s so it registers the NVIDIA runtime (it was started before nvidia-container-toolkit was installed)"
+      if interactive; then
+        read -rp "  Go ahead? [Y/n] " reply
+        case "$reply" in ''|y|Y|yes|Yes) ;; *) die "GPU support needs that restart. Or install without it: LOOP_NO_GPU=1 ./install.sh" ;; esac
+      fi
+      do_restart_k3s
+      wait_for_cluster
+      gpu_check || die "a pod with the nvidia runtime still couldn't use the GPU:
+    $why
   Or install without GPU support: LOOP_NO_GPU=1 ./install.sh"
+    else
+      die "a pod with the nvidia runtime couldn't use the GPU:
+    $why
+  Or install without GPU support: LOOP_NO_GPU=1 ./install.sh"
+    fi
   fi
-  kubectl -n loop-infra delete pod gpu-check --ignore-not-found >/dev/null
   GPU_COUNT=$gpus
   note "$gpus GPU(s), shared by every sandbox and by stacks that reserve them"
 fi

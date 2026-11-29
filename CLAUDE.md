@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Loop runs on a host-level single-node k3s. `./install.sh [--instance NAME] [--root DIR] [--port PORT]` installs or updates one instance, idempotently; `./dev.sh` (= `install.sh --only-loop`) rebuilds and rolls out just Loop's image (~17 s), the inner loop when working on Loop itself. In most cases there should be no need to run the app while doing UI changes. Backend tests: `cd backend && npm test`.
 
-`install.sh` refuses to run while `fs.inotify.max_user_instances` is below 8192 and prints the sysctl to raise it: Loop and every pod run as (or are charged to) host root and share root's inotify instances with everything else root runs, and Ubuntu's default of 128 is easily used up, after which Loop's file watchers die with `EMFILE`.
+On a new machine `install.sh` writes `.env` from prompts (`--yes`: defaults) and does the host setup itself: it lists what's missing (k3s with `registries.yaml` for the local registry, the kubeconfig, nvidia-container-toolkit on a GPU machine, root's inotify limit), asks once, and runs each step with sudo, printing the command. The inotify limit (8192) matters because Loop and every pod run as (or are charged to) host root and share root's inotify instances with everything else root runs; Ubuntu's default of 128 is easily used up, after which Loop's file watchers die with `EMFILE`.
 
 ## Architecture
 
