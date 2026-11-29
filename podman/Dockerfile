@@ -17,13 +17,8 @@ RUN printf '[storage]\ndriver = "overlay"\n\n[storage.options.overlay]\nmount_pr
 # matching Docker's default behaviour.
 COPY registries.conf /etc/containers/registries.conf
 
-# Create a non-root user for running Podman rootlessly. Its uid must be 1000:
-# runRoot (storage.conf), entrypoint.sh's XDG_RUNTIME_DIR and the tmpfs in
-# podman/docker-compose.yml all hard-code /run/user/1000 / uid=1000. Recent
-# ubuntu:24.04 images ship an `ubuntu` user at 1000, so without the userdel a
-# plain useradd lands on 1001 and podman fails with "pause.pid: no such file".
-RUN if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi && \
-    useradd -m -s /bin/bash -u 1000 -U poduser && \
+# Create a non-root user for running Podman rootlessly
+RUN useradd -m -s /bin/bash poduser && \
     echo "poduser:100000:65536" >> /etc/subuid && \
     echo "poduser:100000:65536" >> /etc/subgid
 
