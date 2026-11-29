@@ -6,3 +6,7 @@ podman-web/project/
 # may contain dirs the builder cannot read.
 data/
 tasha/
+# Test instances of the k8s runtime (install.sh --instance ... --root .k3s-test/<name>)
+.k3s-test/
+node_modules/
+/bin/

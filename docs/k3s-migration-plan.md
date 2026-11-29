@@ -435,3 +435,47 @@ Newest last. Written as the work happens.
     (checksum-pinned `ADD` stages, so existing apt layers stay cached).
   - *Not done:* the "Show generated manifest" view in the UI. The endpoint
     exists; the view comes with Stage 4.
+- **Stage 3 done, 2026-11-29.** `install.sh` (shared infrastructure +
+  instance, idempotent; prints the k3s install commands if k3s is missing),
+  `dev.sh` (= `install.sh --only-loop`), `k8s/loop.Dockerfile`,
+  `k8s/instance/{namespaces,rbac,policy,network,loop}.yaml`, and the k8s
+  driver's sessions, sandbox images and agent install (`runtime/k8s/`).
+  Test instance: `./install.sh --instance k3stest --root .k3s-test/k3stest
+  --port 9877` (port range 24000–24999 in its `projects.json`, clear of the
+  Docker instances). **Verified on it:**
+  - Fresh install builds `claude-inner` (via `LOOP_APT_MIRROR`, see below) and
+    Loop's image, and rolls out. Loop reads the node through its
+    ServiceAccount (KVM detected) and installs the agent CLIs through a
+    one-off pod (Claude Code 2.1.332, Codex 0.172.0).
+  - Shell tab: pod `sbx-shell-<id>` with the repo at `/project`, the CLIs at
+    `/opt/loop`, `/dev/kvm`, and the right terminal size.
+  - Agent tab: Claude Code's full-screen UI renders through the attach.
+    Switching that project to Codex replaces only its agent pod.
+  - `.loop/sandbox.Dockerfile`: built in the terminal through BuildKit,
+    pushed, and the new pod runs on it. `/api/projects/:id/sandbox` reports
+    built/stale correctly.
+  - Sandbox pods **survive Loop restarts** (`dev.sh` replaces Loop's pod) and
+    are reattached. **Restart this sandbox** deletes the pod, and the
+    reconnect waits for it to terminate before starting a new one.
+  - IPC over the `claudeconfig` hostPath: the share tool records the file;
+    the git credential helper gets a credential from the broker.
+  - `dev.sh` round trip for a backend change: **~17 s**.
+  - *Not verified:* the busy spinner and turn-done notification (they need a
+    logged-in agent, and the test instance deliberately has no copy of
+    Tim's Claude login), and **Update agent CLIs** from the menu (same code
+    path as the startup install, which was verified).
+  Found and fixed along the way:
+  - The server dropped WebSocket messages sent before the session was
+    attached (the first resize, mostly). It now buffers and replays them.
+    This affects both runtimes; under podman the UI's 1 s re-resize had been
+    hiding it.
+  - `archive.ubuntu.com` is unreachable from this host, so `install.sh` takes
+    `LOOP_APT_MIRROR` and swaps the sandbox Dockerfile's `FROM ubuntu:24.04`
+    for a mirror-patched copy (a BuildKit named-context override) without
+    editing the Dockerfile. Images built that way keep the mirror in their apt
+    sources.
+  - BuildKit has a second socket on a host directory
+    (`/run/loop-buildkit`), which Loop's pod mounts. That way Loop needs no
+    exec rights into `loop-infra`.
+  - Loop's pod runs as root. Agent-created files are host-root-owned (stage 0,
+    finding 4), and Loop's git operations must be able to modify them.

@@ -1040,6 +1040,12 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 wss.on('connection', async (ws, req, projectId, sessionType) => {
+  // Starting a session takes a moment (sandbox image check, pod lookup). Keep
+  // what the client sends meanwhile — its first resize above all — and replay
+  // it once the session is attached, instead of dropping it.
+  const early = [];
+  const keepEarly = (msg) => early.push(msg);
+  ws.on('message', keepEarly);
   const project = await getProject(projectId);
   if (!project) {
     ws.close(1008, 'project not found');
@@ -1067,9 +1073,12 @@ wss.on('connection', async (ws, req, projectId, sessionType) => {
   }
 
   const ok = await session.attach(ws);
+  ws.off('message', keepEarly);
   if (!ok) {
     ws.close(1011, 'session not available');
+    return;
   }
+  for (const msg of early) ws.emit('message', msg);
 });
 
 async function restoreComposeStates() {

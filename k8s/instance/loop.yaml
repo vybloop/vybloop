@@ -1,0 +1,62 @@
+# Loop itself. Host network like the Docker setup (it serves PORT on the host
+# and reaches the registry on 127.0.0.1:5005); not subject to the work
+# namespace's admission policy, since it's the trusted part.
+#
+# It runs as root: pods' root user owns what agents write in the repos (host
+# uid 0, with or without a user namespace), and Loop's git operations must be
+# able to modify those files.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loop
+  namespace: loop-__INSTANCE__
+  labels: { app: loop, loop.instance: __INSTANCE__ }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: loop }
+  template:
+    metadata:
+      labels: { app: loop, loop.instance: __INSTANCE__ }
+    spec:
+      serviceAccountName: loop
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      # The pause process is PID 1 and reaps orphans (catatonit in the Docker image).
+      shareProcessNamespace: true
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: loop
+          image: __LOOP_IMAGE__
+          envFrom:
+            - secretRef: { name: loop-env, optional: true }
+          env:
+            - { name: PORT, value: "__PORT__" }
+            - { name: LOOP_RUNTIME, value: k8s }
+            - { name: LOOP_INSTANCE, value: __INSTANCE__ }
+            - { name: LOOP_WORK_NAMESPACE, value: loop-__INSTANCE__-work }
+            - { name: LOOP_HOST_DATA_ROOT, value: __DATA_ROOT__ }
+            - { name: LOOP_HOST_STATE_ROOT, value: __STATE_ROOT__ }
+            - { name: LOOP_BASE_IMAGE, value: __BASE_IMAGE__ }
+            - { name: LOOP_USERNS, value: "__USERNS__" }
+            - { name: LOOP_KVM_WORLD_RW, value: "__KVM_WORLD_RW__" }
+            - { name: LOOP_GPU_COUNT, value: "__GPU_COUNT__" }
+            - { name: UV_USE_IO_URING, value: "0" }
+            - { name: GITHUB_APP_PRIVATE_KEY_PATH, value: /secrets/github-app.pem }
+          readinessProbe:
+            httpGet: { path: /api/config, port: __PORT__ }
+            periodSeconds: 10
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: state, mountPath: /state }
+            - { name: claudeconfig, mountPath: /claudeconfig }
+            - { name: buildkit, mountPath: /run/buildkit }
+            - { name: github-app, mountPath: /secrets, readOnly: true }
+      volumes:
+        - { name: data, hostPath: { path: __DATA_ROOT__, type: Directory } }
+        - { name: state, hostPath: { path: __STATE_ROOT__, type: Directory } }
+        - { name: claudeconfig, hostPath: { path: __STATE_ROOT__/claudeconfig, type: Directory } }
+        - { name: buildkit, hostPath: { path: /run/loop-buildkit, type: Directory } }
+        - name: github-app
+          secret: { secretName: loop-github-app, optional: true, items: [{ key: pem, path: github-app.pem }] }

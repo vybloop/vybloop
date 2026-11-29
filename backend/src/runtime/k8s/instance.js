@@ -15,6 +15,8 @@ export const instance = {
   stateRoot: process.env.LOOP_STATE_ROOT || '/state',
   registry: `${process.env.LOOP_REGISTRY || '127.0.0.1:5005'}/loop/${process.env.LOOP_INSTANCE || 'loop'}`,
 };
+// This instance's claude-inner, built and pushed by install.sh / dev.sh.
+instance.baseImage = process.env.LOOP_BASE_IMAGE || `${instance.registry}/claude-inner:latest`;
 
 // /data/<id>/git (Loop's view) → the same repo on the host.
 export function hostRepoPath(projectId) {

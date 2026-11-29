@@ -8,3 +8,5 @@ frontend/dist/
 # GitHub App private key — secret, mounted into the container (never committed)
 *.pem
 /bin/
+# Test instances of the k8s runtime
+/.k3s-test/

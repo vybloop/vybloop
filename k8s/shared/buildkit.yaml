@@ -1,6 +1,9 @@
-# Rootless BuildKit. Reached only through `buildctl --addr kube-pod://…`, which
-# runs `buildctl dial-stdio` in the pod over the API's exec channel: no TCP
-# listener. Host network so a push to 127.0.0.1:5005 reaches zot.
+# Rootless BuildKit. Two Unix sockets and no TCP listener: the default one,
+# used from the host by `buildctl --addr kube-pod://…` (install.sh, dev.sh: runs
+# `buildctl dial-stdio` in the pod over the API's exec channel), and
+# /run/loop-buildkit/buildkitd.sock on the host, which Loop's pods mount to
+# build sandbox and stack images. Host network so a push to 127.0.0.1:5005
+# reaches zot.
 # --oci-worker-no-process-sandbox: RUN steps share the daemon's PID namespace
 # instead of mounting a fresh /proc, which an unprivileged pod can't do.
 apiVersion: v1
@@ -49,6 +52,8 @@ spec:
           args:
             - --oci-worker-no-process-sandbox
             - --config=/etc/buildkit/buildkitd.toml
+            - --addr=unix:///run/user/1000/buildkit/buildkitd.sock
+            - --addr=unix:///run/loop-buildkit/buildkitd.sock
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000
@@ -57,12 +62,22 @@ spec:
           volumeMounts:
             - { name: config, mountPath: /etc/buildkit }
             - { name: cache, mountPath: /home/user/.local/share/buildkit }
+            - { name: socket, mountPath: /run/loop-buildkit }
           readinessProbe:
             exec: { command: [buildctl, debug, workers] }
             initialDelaySeconds: 5
             periodSeconds: 30
+      # The host directory is created root-owned; buildkitd runs as uid 1000.
+      initContainers:
+        - name: socket-dir
+          image: docker.io/library/busybox:1.37
+          command: [sh, -c, 'chown 1000:1000 /run/loop-buildkit && chmod 0750 /run/loop-buildkit']
+          volumeMounts:
+            - { name: socket, mountPath: /run/loop-buildkit }
       volumes:
         - name: config
           configMap: { name: buildkitd-config }
         - name: cache
           persistentVolumeClaim: { claimName: buildkit-cache }
+        - name: socket
+          hostPath: { path: /run/loop-buildkit, type: DirectoryOrCreate }

@@ -1,0 +1,12 @@
+# One Loop instance = two namespaces: Loop itself, and the pods it creates.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: loop-__INSTANCE__
+  labels: { app.kubernetes.io/part-of: loop, loop.instance: __INSTANCE__ }
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: loop-__INSTANCE__-work
+  labels: { app.kubernetes.io/part-of: loop, loop.instance: __INSTANCE__ }

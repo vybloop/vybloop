@@ -1,0 +1,184 @@
+// Agent/shell sandboxes under k8s: each session is a Pod (tty + stdin) in the
+// instance's work namespace, and the session's PTY runs `kubectl attach` to it.
+// Unlike `podman run`, the pod doesn't die with the PTY: it survives browser
+// disconnects and Loop restarts, and the next connection reattaches. It ends
+// when its main process exits (the user exits the shell) or when Loop deletes it
+// (destroySessions: restart, CLI switch, project deletion).
+import { mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import { getOrNull, deletePods, selector } from './kubectl.js';
+import { boundedName } from './compose.js';
+import { KVM_RESOURCE, GPU_RESOURCE } from './compose.js';
+import { instance, hostRepoPath } from './instance.js';
+import { prepareSandbox, BUILDKIT_ADDR } from './sandbox.js';
+import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
+
+// Secret (in the work namespace, written by install.sh) holding the API keys
+// agents may use. Referenced, not copied, so keys never appear in pod specs.
+const AGENT_ENV_SECRET = 'loop-agent-env';
+const SESSION_DIR = '/tmp/loop-sessions';
+
+let caps = { kvm: false, gpu: false, gpuCount: 0, userns: false };
+export function setCapabilities(c) { caps = c; }
+export function capabilities() { return caps; }
+
+export function sessionPodName(projectId, type) {
+  return boundedName(`sbx-${type}`, projectId);
+}
+
+const sessionLabels = (projectId, type) => ({
+  'loop.instance': instance.name,
+  'loop.project': projectId,
+  'loop.kind': 'session',
+  'loop.session': type,
+});
+
+// The pod for a session spec (agent-cli.js sessionSpec), with `image` as given.
+export function sessionPod({ projectId, type, spec, image }) {
+  const env = [
+    ...Object.entries(spec.env).map(([name, value]) => ({ name, value: String(value) })),
+    ...spec.passEnv.map(name => ({
+      name, valueFrom: { secretKeyRef: { name: AGENT_ENV_SECRET, key: name, optional: true } },
+    })),
+  ];
+  const limits = {};
+  if (caps.kvm) limits[KVM_RESOURCE] = 1;
+  // Every sandbox sees every GPU, as with Docker's `--gpus all`. Time-slicing
+  // makes each physical GPU many schedulable slots, so sandboxes share them.
+  if (caps.gpu) limits[GPU_RESOURCE] = caps.gpuCount || 1;
+  // A user namespace when the node supports one, unless /dev/kvm can't be
+  // opened from one (Ubuntu's default root:kvm 0660).
+  const userns = caps.userns && (!caps.kvm || caps.kvmWorldRw);
+  return {
+    apiVersion: 'v1',
+    kind: 'Pod',
+    metadata: {
+      name: sessionPodName(projectId, type),
+      labels: sessionLabels(projectId, type),
+      annotations: { 'loop.image': image },
+    },
+    spec: {
+      restartPolicy: 'Never',
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      terminationGracePeriodSeconds: 5,
+      // The pause process is PID 1 and reaps orphans (podman's --init).
+      shareProcessNamespace: true,
+      ...(userns ? { hostUsers: false } : {}),
+      ...(caps.gpu ? { runtimeClassName: 'nvidia' } : {}),
+      containers: [{
+        name: 'main',
+        image,
+        command: spec.argv,
+        workingDir: '/project',
+        tty: true,
+        stdin: true,
+        env,
+        ...(Object.keys(limits).length ? { resources: { limits } } : {}),
+        volumeMounts: [
+          { name: 'project', mountPath: '/project' },
+          { name: 'claudeconfig', mountPath: '/claudeconfig' },
+          { name: 'agents', mountPath: '/opt/loop', readOnly: true },
+        ],
+      }],
+      volumes: [
+        { name: 'project', hostPath: { path: hostRepoPath(projectId), type: 'Directory' } },
+        { name: 'claudeconfig', hostPath: { path: `${instance.hostStateRoot}/claudeconfig`, type: 'Directory' } },
+        { name: 'agents', hostPath: { path: `${instance.hostStateRoot}/agents`, type: 'Directory' } },
+      ],
+    },
+  };
+}
+
+// Runs in the session's PTY:
+//   $1 warning  $2 tag  $3 dockerfile  $4 context  $5 base image  $6 pod  $7 manifest  $8 namespace
+// Build the sandbox image if needed (output streams into the tab), then make
+// sure the pod exists and runs, then attach. An existing running pod is reused
+// as is: that's the reattach after a disconnect or a Loop restart. A finished
+// one is replaced; a terminating one (just restarted) is waited out.
+const SESSION_SCRIPT = `
+warning=$1 tag=$2 dockerfile=$3 context=$4 img=$5 pod=$6 manifest=$7 ns=$8
+kubectl() { command kubectl -n "$ns" "$@"; }
+info() { printf '\\033[36m%s\\033[0m\\n' "$*"; }
+if [ -n "$warning" ]; then
+  printf '\\033[33m%s\\033[0m\\n' "$warning"
+  sleep 3
+fi
+phase=$(kubectl get pod "$pod" -o 'jsonpath={.status.phase}{" "}{.metadata.deletionTimestamp}' 2>/dev/null)
+case "$phase" in
+  *" "?*)
+    info "Waiting for the previous sandbox to stop..."
+    kubectl wait --for=delete "pod/$pod" --timeout=120s >/dev/null 2>&1
+    phase= ;;
+  Succeeded*|Failed*)
+    kubectl delete pod "$pod" --wait=true >/dev/null 2>&1
+    phase= ;;
+esac
+phase=\${phase% }
+if [ -z "$phase" ]; then
+  if [ -n "$tag" ]; then
+    exec 9>"$dockerfile.lock"
+    if ! flock -n 9; then
+      echo 'Waiting for another session building this sandbox image...'
+      flock 9
+    fi
+    # A session that waited on the lock finds the image fully cached: this
+    # rebuild costs a cache check and a no-op push.
+    info 'Building sandbox image from ${CONTEXT_DIR}/ ...'
+    if buildctl --addr ${BUILDKIT_ADDR} build --progress=plain \\
+        --frontend dockerfile.v0 --local context="$context" --local dockerfile="$(dirname "$dockerfile")" \\
+        --opt filename="$(basename "$dockerfile")" --opt label:loop.sandbox=1 \\
+        --output "type=image,name=$tag,push=true"; then
+      img=$tag
+    else
+      printf '\\033[31mSandbox image build failed - starting on the base image. Fix ${FRAGMENT} or the layers in ${CONFIG}, then restart the sandbox.\\033[0m\\n'
+      sleep 5
+    fi
+    exec 9>&-
+  fi
+  sed "s|__LOOP_SANDBOX_IMAGE__|$img|g" "$manifest" | kubectl create -f - >/dev/null || exit 1
+fi
+if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=2s >/dev/null 2>&1; then
+  info 'Starting sandbox...'
+  if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=600s >/dev/null; then
+    kubectl get pod "$pod" -o 'jsonpath={range .status.containerStatuses[*]}{.state.waiting.reason}: {.state.waiting.message}{"\\n"}{end}'
+    kubectl get events --field-selector "involvedObject.name=$pod" --sort-by=.lastTimestamp 2>/dev/null | tail -5
+    exit 1
+  fi
+fi
+exec kubectl -n "$ns" attach -q -it "$pod" -c main
+`;
+
+// The argv for the session's PTY (see SESSION_SCRIPT) and the image the session
+// runs on: the running pod's when there is one to reattach to.
+export async function sessionCommand({ projectId, type, repoPath, spec }) {
+  const name = sessionPodName(projectId, type);
+  const existing = await getOrNull('pod', name);
+  const running = existing && !existing.metadata.deletionTimestamp && ['Pending', 'Running'].includes(existing.status?.phase);
+  const sandbox = running ? { image: existing.metadata.annotations?.['loop.image'] } : await prepareSandbox(repoPath);
+
+  mkdirSync(SESSION_DIR, { recursive: true });
+  const manifest = join(SESSION_DIR, `${name}.json`);
+  writeFileSync(manifest, JSON.stringify(sessionPod({ projectId, type, spec, image: '__LOOP_SANDBOX_IMAGE__' })));
+  const { tag = '', dockerfile = '', context = '' } = sandbox.build || {};
+  return {
+    command: [
+      'sh', '-c', SESSION_SCRIPT, 'loop-session',
+      sandbox.warning || '', tag, dockerfile, context,
+      sandbox.build ? instance.baseImage : sandbox.image,
+      name, manifest, instance.namespace,
+    ],
+    image: sandbox.image,
+  };
+}
+
+// Delete session pods (all of this instance's, a project's, or one type). The
+// PTYs attached to them were already destroyed by the caller.
+export async function destroySessions({ projectId, type } = {}) {
+  await deletePods(selector({
+    'loop.instance': instance.name,
+    'loop.kind': 'session',
+    ...(projectId ? { 'loop.project': projectId } : {}),
+    ...(type ? { 'loop.session': type } : {}),
+  }));
+}

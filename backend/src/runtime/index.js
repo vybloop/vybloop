@@ -30,3 +30,4 @@ const kind = process.env.LOOP_RUNTIME || 'podman';
 if (!['podman', 'k8s'].includes(kind)) throw new Error(`Unknown LOOP_RUNTIME "${kind}" (expected podman or k8s)`);
 
 export const runtime = (await import(`./${kind}/index.js`)).default;
+await runtime.init?.();

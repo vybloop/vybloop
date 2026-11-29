@@ -1,0 +1,54 @@
+# Loop's ServiceAccount: full control of pods in its own work namespace (guarded
+# by the admission policy in policy.yaml), the policy ConfigMap there, and
+# read-only access to nodes (to see which device plugins exist). Nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loop
+  namespace: loop-__INSTANCE__
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop
+  namespace: loop-__INSTANCE__-work
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete, deletecollection, patch]
+  - apiGroups: [""]
+    resources: [pods/attach, pods/exec, pods/log]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [loop-policy]
+    verbs: [get, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop
+  namespace: loop-__INSTANCE__-work
+subjects:
+  - { kind: ServiceAccount, name: loop, namespace: loop-__INSTANCE__ }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: loop }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-__INSTANCE__-nodes
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-__INSTANCE__-nodes
+subjects:
+  - { kind: ServiceAccount, name: loop, namespace: loop-__INSTANCE__ }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: loop-__INSTANCE__-nodes }
