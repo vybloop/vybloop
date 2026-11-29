@@ -4,15 +4,12 @@ import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import { fileURLToPath } from 'url';
 import { dirname, join, extname } from 'path';
-import { execFile, spawn } from 'child_process';
-import { promisify } from 'util';
 import { existsSync } from 'fs';
-import { connect } from 'net';
 import { TerminalSession, DirectSession } from './terminal-session.js';
-import { agentCommand, installCodexConfig, EDITOR_ENV, KVM_DEVICE } from './agent-cli.js';
-import { AGENTS_MOUNT, AGENTS_VOLUME, agentsReady, ensureAgents, updateAgents } from './agent-toolchain.js';
+import { sessionSpec, installCodexConfig } from './agent-cli.js';
+import { agentsReady, ensureAgents, updateAgents } from './agent-toolchain.js';
+import { runtime } from './runtime/index.js';
 import {
-  IMAGE_PLACEHOLDER, prepareSandbox, sandboxCommand, pruneSandboxImages, describeSandbox,
   readSandboxConfig, writeSandboxConfig, readSandboxFragment, removeSandboxFragment,
 } from './sandbox-image.js';
 import {
@@ -61,7 +58,6 @@ import {
   listWorkstreams,
   getWorkstreamIds,
   getProjectLabel,
-  composeEnv,
   getHostPort,
   setProjectAgentCli,
   AGENT_CLIS,
@@ -76,72 +72,8 @@ import {
 import { startCredentialBroker } from './git-credential-broker.js';
 import { getGithubStatus, createRepo, listRepoTargets } from './git-auth.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer } from './log-manager.js';
-import { pruneProjectStorage } from './storage-gc.js';
 
-const execFileAsync = promisify(execFile);
-
-async function composeDown(projectId, repoPath) {
-  // Primary path: compose down handles stop + container removal + pod removal.
-  // 3s SIGTERM timeout before SIGKILL keeps shutdown snappy.
-  const ok = await execFileAsync('podman', ['compose', '-p', projectId, 'down', '--timeout', '3'], {
-    cwd: repoPath, env: composeEnv(projectId), timeout: 30_000,
-  }).then(() => true).catch(() => false);
-
-  if (!ok) {
-    // Fallback: explicitly remove containers then the pod. This handles the case
-    // where compose down is blocked (e.g. a partially-removed pod from a prior crash).
-    const { stdout } = await execFileAsync('podman', ['compose', '-p', projectId, 'ps', '-q'], {
-      cwd: repoPath, env: composeEnv(projectId), timeout: 10_000,
-    }).catch(() => ({ stdout: '' }));
-    const ids = stdout.trim().split('\n').filter(Boolean);
-    if (ids.length > 0) {
-      await execFileAsync('podman', ['rm', '-f', ...ids], { timeout: 15_000 }).catch(() => {});
-    }
-    await execFileAsync('podman', ['pod', 'rm', '-f', `pod_${projectId}`], { timeout: 15_000 }).catch(() => {});
-  }
-}
-
-async function getContainerPorts(projectId, repoPath) {
-  const { stdout: idsOut } = await execFileAsync('podman', ['compose', '-p', projectId, 'ps', '-q'], { cwd: repoPath, env: composeEnv(projectId) });
-  const ids = idsOut.trim().split('\n').filter(Boolean);
-  const ports = [];
-  let hostNetwork = false;
-  for (const containerId of ids) {
-    // A `network_mode: host` service publishes nothing, so `podman port` is empty.
-    // Loop's own container is host-networked too, so such a service shares our
-    // network: look for it listening on HOST_PORT directly.
-    const { stdout: mode } = await execFileAsync('podman', ['inspect', '--format', '{{.HostConfig.NetworkMode}}', containerId])
-      .catch(() => ({ stdout: '' }));
-    if (mode.trim() === 'host') {
-      hostNetwork = true;
-      continue;
-    }
-    try {
-      const { stdout } = await execFileAsync('podman', ['port', containerId]);
-      for (const line of stdout.trim().split('\n').filter(Boolean)) {
-        const match = line.match(/^(\d+)\/(tcp|udp)\s+->\s+[\d.]+:(\d+)$/);
-        if (match) ports.push({ containerPort: +match[1], protocol: match[2], hostPort: +match[3] });
-      }
-    } catch { /* container may have no exposed ports */ }
-  }
-  const hostPort = getHostPort(projectId);
-  if (hostNetwork && hostPort && !ports.some((p) => p.hostPort === hostPort) && await isListening(hostPort)) {
-    ports.unshift({ containerPort: hostPort, protocol: 'tcp', hostPort });
-  }
-  return ports;
-}
-
-function isListening(port, timeoutMs = 1000) {
-  return new Promise((resolve) => {
-    const sock = connect({ host: '127.0.0.1', port });
-    const done = (ok) => { sock.destroy(); resolve(ok); };
-    sock.setTimeout(timeoutMs, () => done(false));
-    sock.once('connect', () => done(true));
-    sock.once('error', () => done(false));
-  });
-}
-
-// Publish a project's port mappings to connected clients. `podman compose up -d`
+// Publish a project's port mappings to connected clients. Starting a stack
 // returns before the containers' port mappings are necessarily visible, so a
 // single immediate probe often comes back empty and the UI sits on "starting…"
 // until the user reloads. Poll until a mapping shows up (or we give up), and
@@ -153,7 +85,7 @@ async function publishPorts(projectId, repoPath, { attempts = 20, intervalMs = 1
   for (let i = 0; i < attempts; i++) {
     let ports = [];
     try {
-      ports = await getContainerPorts(projectId, repoPath);
+      ports = await runtime.stackPorts(projectId, repoPath);
     } catch (e) {
       console.error(`[compose] port detection failed for ${projectId}:`, e.message);
       if (!reportedError) buf.add(`[loop] Port detection failed: ${e.message}`);
@@ -174,192 +106,8 @@ async function publishPorts(projectId, repoPath, { attempts = 20, intervalMs = 1
   }
   // Giving up leaves the UI on "starting…" with no other signal, so explain it here.
   buf.add(`[loop] No published host ports found after ${Math.round((attempts * intervalMs) / 1000)}s, so the UI will stay on "starting…". A service must publish "\${HOST_PORT}:<port>" (or, with network_mode: host, listen on port \${HOST_PORT} itself, currently ${getHostPort(projectId)}). Container states:`);
-  await logContainerStates(projectId, buf);
+  await runtime.logStackState(projectId, buf);
   return [];
-}
-
-const secs = (ms) => `${Math.round(ms / 1000)}s`;
-
-async function listComposeContainers(projectId, format) {
-  const { stdout } = await execFileAsync('podman', [
-    'ps', '-a', '--filter', `label=io.podman.compose.project=${projectId}`, '--format', format,
-  ], { timeout: 10_000 });
-  return stdout.trim().split('\n').filter(Boolean);
-}
-
-// Append one line per compose container (name · status · image) to a log buffer.
-// Status carries the useful bits: "Up 2 minutes (starting)" for a pending
-// healthcheck, "Exited (1) 5 seconds ago" for a crash. A restart policy hides
-// crashes behind a fresh "Up 3 seconds", so the restart count and last exit code
-// are appended when a container has restarted.
-async function logContainerStates(projectId, buf) {
-  try {
-    const rows = (await listComposeContainers(projectId, '{{.ID}}\t{{.Names}} · {{.Status}} · {{.Image}}'))
-      .map((row) => row.split('\t'));
-    if (rows.length === 0) buf.add('[loop]   (no containers created yet: still pulling images or building)');
-    let restarts = [];
-    if (rows.length > 0) {
-      const { stdout } = await execFileAsync('podman', [
-        'inspect', '--format', '{{.RestartCount}} {{.State.ExitCode}}', ...rows.map(([cid]) => cid),
-      ], { timeout: 10_000 }).catch(() => ({ stdout: '' }));
-      restarts = stdout.trim().split('\n');
-    }
-    rows.forEach(([, desc], i) => {
-      const [count, exitCode] = (restarts[i] || '').split(' ');
-      const extra = +count > 0 ? ` · restarted ${count}× (last exit code ${exitCode})` : '';
-      buf.add(`[loop]   ${desc}${extra}`);
-    });
-  } catch (e) {
-    buf.add(`[loop]   Could not list containers: ${e.message}`);
-  }
-}
-
-// Forward container output into the Logs buffer while `compose up` is still
-// running. `compose logs -f` only starts once `up` returns, and `up` blocks for
-// as long as a `depends_on: condition: service_healthy` dependency is unhealthy,
-// which is exactly when that dependency's output matters. Polls consecutive
-// --since/--until windows rather than following, because `podman logs -f` ends
-// whenever a container stops, and a crash-looping one stops constantly.
-// stop() does a final poll and resolves to the end of the covered window, so
-// the `compose logs -f` that takes over can start exactly there.
-function pollContainerLogs(projectId, buf, since, intervalMs = 3000) {
-  const failed = new Set();
-  let stopped = false;
-  let timer = null;
-  let current = null;
-
-  const poll = async () => {
-    const until = new Date().toISOString();
-    let names;
-    try {
-      names = await listComposeContainers(projectId, '{{.Names}}');
-    } catch {
-      return; // leave `since` alone so the next poll covers this window
-    }
-    for (const name of names) {
-      try {
-        const { stdout, stderr } = await execFileAsync('podman', ['logs', '--since', since, '--until', until, name], {
-          timeout: 10_000, maxBuffer: 16 * 1024 * 1024,
-        });
-        for (const line of `${stdout}${stderr}`.split('\n')) {
-          if (line.trim()) buf.add(`${name} | ${line}`);
-        }
-      } catch (e) {
-        if (!failed.has(name)) buf.add(`[loop] Could not read logs for ${name}: ${e.message}`);
-        failed.add(name);
-      }
-    }
-    since = until;
-  };
-
-  const tick = async () => {
-    await poll();
-    if (!stopped) timer = setTimeout(() => { current = tick(); }, intervalMs);
-  };
-  current = tick();
-
-  return {
-    async stop() {
-      stopped = true;
-      clearTimeout(timer);
-      await current;
-      await poll();
-      return since;
-    },
-  };
-}
-
-const COMPOSE_HEARTBEAT_MS = 20_000;
-
-// In-flight `compose up` per project id. `up` can block indefinitely on an
-// unhealthy dependency, and `compose down` removes the containers without ending
-// it, so stop/restart/delete must kill it (and its heartbeat) explicitly.
-const composeUps = new Map(); // id -> { proc, cancelled }
-
-// Kill a project's in-flight `compose up`, if any, and wait for it to exit.
-// The composeUp it belongs to then throws an error with `cancelled: true`.
-async function cancelComposeUp(id, buf) {
-  const entry = composeUps.get(id);
-  if (!entry) return;
-  entry.cancelled = true;
-  buf.add('[loop] Cancelling the in-progress compose up');
-  const exited = new Promise((r) => entry.proc.once('close', r));
-  // podman-compose runs its own `podman` children; signal the whole group.
-  const killGroup = (signal) => { try { process.kill(-entry.proc.pid, signal); } catch {} };
-  killGroup('SIGTERM');
-  const timedOut = await Promise.race([exited.then(() => false), new Promise((r) => setTimeout(() => r(true), 5000))]);
-  if (timedOut) {
-    killGroup('SIGKILL');
-    await exited;
-  }
-}
-
-// Run `podman compose up` for a project, streaming its output into the Logs
-// buffer. `up -d` can sit silent for minutes (pulling a multi-GB image, waiting
-// on a `depends_on: condition: service_healthy` healthcheck), which from the UI
-// is indistinguishable from a hang, so narrate the outcome and emit a heartbeat
-// with container states whenever the command goes quiet. Container output is
-// forwarded as it happens (see pollContainerLogs). Throws on failure; on success
-// resolves to the timestamp `compose logs -f` should resume from.
-async function composeUp(id, repoPath, buf) {
-  const args = ['compose', '-p', id, 'up', '--build', '--force-recreate', '-d'];
-  const env = composeEnv(id);
-  buf.add(`[loop] Running: podman ${args.join(' ')} (HOST_PORT=${env.HOST_PORT})`);
-  const started = Date.now();
-  let lastOutput = started;
-  const containerLogs = pollContainerLogs(id, buf, new Date(started).toISOString());
-  try {
-    await new Promise((resolve, reject) => {
-      // detached: own process group, so cancelComposeUp can kill its children too.
-      const proc = spawn('podman', args, { cwd: repoPath, env, detached: true });
-      const entry = { proc, cancelled: false };
-      composeUps.set(id, entry);
-      let pending = '';
-      const onData = (chunk) => {
-        lastOutput = Date.now();
-        pending += chunk.toString();
-        let nl;
-        while ((nl = pending.indexOf('\n')) !== -1) {
-          buf.add(pending.slice(0, nl));
-          pending = pending.slice(nl + 1);
-        }
-      };
-      const heartbeat = setInterval(() => {
-        const quiet = Date.now() - lastOutput;
-        if (quiet < COMPOSE_HEARTBEAT_MS) return;
-        buf.add(`[loop] compose up still running: ${secs(Date.now() - started)} elapsed, no compose output for ${secs(quiet)}. Container states:`);
-        logContainerStates(id, buf);
-      }, COMPOSE_HEARTBEAT_MS);
-      proc.stdout.on('data', onData);
-      proc.stderr.on('data', onData);
-      const done = () => {
-        clearInterval(heartbeat);
-        if (composeUps.get(id) === entry) composeUps.delete(id);
-      };
-      proc.on('error', (err) => { done(); reject(err); });
-      // 'close' (not 'exit') so every buffered line is in before we report.
-      proc.on('close', (code, signal) => {
-        done();
-        if (pending.trim()) buf.add(pending);
-        if (entry.cancelled) reject(Object.assign(new Error('compose up cancelled'), { cancelled: true }));
-        else if (code === 0) resolve();
-        else reject(new Error(signal ? `compose up killed by ${signal}` : `compose up exited with code ${code}`));
-      });
-    });
-  } catch (err) {
-    await containerLogs.stop();
-    if (err.cancelled) {
-      buf.add(`[loop] compose up cancelled after ${secs(Date.now() - started)}`);
-      throw err;
-    }
-    buf.add(`[loop] ${err.message} after ${secs(Date.now() - started)}. Container states:`);
-    await logContainerStates(id, buf);
-    throw err;
-  }
-  const logsSince = await containerLogs.stop();
-  buf.add(`[loop] compose up finished in ${secs(Date.now() - started)}. Container states:`);
-  await logContainerStates(id, buf);
-  return logsSince;
 }
 
 // Stop everything live for a project id (a project or one of its workstreams)
@@ -370,9 +118,9 @@ async function teardownProject(id, isRunning) {
   destroyWatcher(id);
   notifyProjectStopped(id);
   clearSharedFiles(id);
-  await cancelComposeUp(id, getOrCreateBuffer(id));
+  await runtime.cancelStackUp(id, getOrCreateBuffer(id));
   if (isRunning) {
-    await composeDown(id, `/data/${id}/git`).catch(() => {});
+    await runtime.stackDown(id, `/data/${id}/git`).catch(() => {});
   }
 }
 
@@ -519,7 +267,7 @@ app.post('/api/projects/:id/run', async (req, res) => {
     stopLogCapture(id);
     // Kill a still-running `up` first: otherwise it outlives the stop (heartbeat
     // and all) and could recreate containers `down` just removed.
-    cancelComposeUp(id, getOrCreateBuffer(id)).then(() => composeDown(id, repoPath)).then(() => {
+    runtime.cancelStackUp(id, getOrCreateBuffer(id)).then(() => runtime.stackDown(id, repoPath)).then(() => {
       setProjectStatus(id, 'idle');
       broadcastStatus(id, 'idle');
     }).catch((err) => {
@@ -534,13 +282,12 @@ app.post('/api/projects/:id/run', async (req, res) => {
     res.json({ status: 'running' });
     const buf = startBuildCapture(id);
     (async () => {
-      // Remove any leftover pod from a prior crashed shutdown — compose up will
-      // fail if the pod already exists, even with --force-recreate.
-      await execFileAsync('podman', ['pod', 'rm', '-f', `pod_${id}`], { timeout: 10_000 }).catch(() => {});
-      // Stopped while the pod was being removed: don't start anything.
+      // Clear anything left over from a prior crashed shutdown.
+      await runtime.prepareStackUp(id);
+      // Stopped meanwhile: don't start anything.
       if (getProjectStatus(id) !== 'running') return;
       try {
-        const logsSince = await composeUp(id, repoPath, buf);
+        const logsSince = await runtime.stackUp(id, repoPath, buf);
         startLogCapture(id, repoPath, logsSince);
         publishPorts(id, repoPath);
       } catch (err) {
@@ -567,9 +314,9 @@ app.post('/api/projects/:id/restart', async (req, res) => {
   const buf = startBuildCapture(id);
 
   buf.add('[loop] Restart: stopping the existing stack');
-  await cancelComposeUp(id, buf);
+  await runtime.cancelStackUp(id, buf);
   try {
-    await composeDown(id, repoPath);
+    await runtime.stackDown(id, repoPath);
   } catch (downErr) {
     console.error(`[compose] restart/down failed for ${id}:`, downErr.message);
     buf.add(`[loop] Stopping the existing stack failed: ${downErr.message}`);
@@ -577,7 +324,7 @@ app.post('/api/projects/:id/restart', async (req, res) => {
 
   (async () => {
     try {
-      const logsSince = await composeUp(id, repoPath, buf);
+      const logsSince = await runtime.stackUp(id, repoPath, buf);
       startLogCapture(id, repoPath, logsSince);
       // A restart leaves the row 'running', but re-broadcasting clears any build
       // error the UI is still showing from a previous failed run.
@@ -598,7 +345,7 @@ app.get('/api/projects/:id/ports', async (req, res) => {
   const project = await getProject(req.params.id);
   if (!project) return res.status(404).json({ error: 'not found' });
   try {
-    res.json(await getContainerPorts(req.params.id, `/data/${req.params.id}/git`));
+    res.json(await runtime.stackPorts(req.params.id, `/data/${req.params.id}/git`));
   } catch {
     res.json([]);
   }
@@ -981,7 +728,7 @@ async function projectSandboxState(id) {
   const running = ['agent', 'shell']
     .map(type => sessions.get(sessionKey(id, type)))
     .find(s => s?.alive)?.sandboxImage || null;
-  const sandbox = await describeSandbox(repoPath);
+  const sandbox = await runtime.describeSandbox(repoPath);
   return {
     use,
     configError,
@@ -1103,27 +850,6 @@ function tmuxName(projectId, type) {
   return `loop-${projectId}-${type}`;
 }
 
-const SESSION_COMMANDS = {
-  // The agent command depends on the selected CLI (Claude Code or Codex), so it
-  // is built in agent-cli.js rather than being a fixed argv here.
-  agent: agentCommand,
-  shell: (repoPath) => [
-    // --init: catatonit reaps orphaned processes (see AGENT_COMMANDS).
-    'podman', 'run', '--rm', '-it', '--init',
-    '-v', `${repoPath}:/project`,
-    '-v', '/claudeconfig:/claudeconfig',
-    // So `claude` / `codex` also work from the shell tab.
-    ...AGENTS_MOUNT,
-    '--env', 'GIT_CONFIG_GLOBAL=/claudeconfig/gitconfig',
-    '--env', `TZ=${getTimezone()}`,
-    ...EDITOR_ENV,
-    ...KVM_DEVICE,
-    '-w', '/project',
-    IMAGE_PLACEHOLDER,
-    'bash',
-  ],
-};
-
 async function getOrCreateSession(projectId, type, repoPath) {
   await agentsReady();
   const key = sessionKey(projectId, type);
@@ -1131,15 +857,20 @@ async function getOrCreateSession(projectId, type, repoPath) {
   if (existing?.alive) return existing;
   if (existing) sessions.delete(key);
 
-  const makeCommand = SESSION_COMMANDS[type];
-  if (!makeCommand) return null;
+  const spec = sessionSpec(type, projectId, runtime.capabilities());
+  if (!spec) return null;
 
   const { terminalMode } = getConfig();
   const cwd = process.env.HOME || '/home/poduser';
-  // The project's own image when its repo has a .loop/sandbox.Dockerfile — built
-  // first, inside this terminal, if it isn't cached yet.
-  const sandbox = await prepareSandbox(repoPath);
-  const command = sandboxCommand(sandbox, makeCommand(repoPath, projectId));
+  // The project's own image when its repo has a .loop/ setup — built first,
+  // inside this terminal, if it isn't cached yet.
+  let command, image;
+  try {
+    ({ command, image } = await runtime.sessionCommand({ projectId, type, repoPath, spec }));
+  } catch (err) {
+    console.error(`Failed to prepare session for ${projectId}/${type}:`, err.message);
+    return null;
+  }
 
   const session = terminalMode === 'direct'
     ? new DirectSession({ command, cwd })
@@ -1149,7 +880,7 @@ async function getOrCreateSession(projectId, type, repoPath) {
   // was created under the same key — leave the replacement alone.
   // What the session was started on — compared against the current resolution
   // to tell the UI the sandbox is out of date.
-  session.sandboxImage = sandbox.image;
+  session.sandboxImage = image;
   session.onExit = () => {
     if (sessions.get(key) !== session) return;
     sessions.delete(key);
@@ -1179,6 +910,7 @@ async function destroyAllSessions(type) {
     if (key.endsWith(':agent')) setAgentBusy(key.slice(0, -':agent'.length), false);
   }
   await Promise.all(matches.map(([, s]) => s.destroy().catch(() => {})));
+  await runtime.destroySessions({ type }).catch(err => console.error('[sessions] cleanup failed:', err.message));
 }
 
 // Destroy the sessions belonging to one project (agent/shell/logs), or just one
@@ -1192,6 +924,8 @@ async function destroyProjectSessions(projectId, type) {
     if (key.endsWith(':agent')) setAgentBusy(projectId, false);
     await session.destroy().catch(() => {});
   }
+  await runtime.destroySessions({ projectId, type })
+    .catch(err => console.error(`[sessions] cleanup failed for ${projectId}:`, err.message));
 }
 
 // Restart the sandbox: kill running sessions so they reconnect with the current
@@ -1228,53 +962,11 @@ app.post('/api/sandbox/update-agents', async (req, res) => {
 // to a clean slate. Compose recreates a missing named volume (empty) on the
 // next `up`, so "delete" doubles as "reset".
 
-const ACTIVE_CONTAINER_STATES = new Set(['running', 'paused', 'restarting', 'stopping']);
 const VOLUME_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
-
-// volume name -> [{ name, state }] of every container (any state) mounting it.
-async function volumeUsers() {
-  const users = new Map();
-  const { stdout: idsOut } = await execFileAsync('podman', ['ps', '-aq'], { timeout: 30_000 });
-  const ids = idsOut.trim().split('\n').filter(Boolean);
-  if (ids.length === 0) return users;
-  const { stdout } = await execFileAsync('podman', [
-    'inspect', '--format',
-    '{{.Name}}|{{.State.Status}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}},{{end}}{{end}}',
-    ...ids,
-  ], { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 }).catch(err => ({ stdout: err.stdout || '' }));
-  for (const line of stdout.trim().split('\n').filter(Boolean)) {
-    const [name, state, mounts = ''] = line.split('|');
-    for (const vol of mounts.split(',').filter(Boolean)) {
-      if (!users.has(vol)) users.set(vol, []);
-      users.get(vol).push({ name, state });
-    }
-  }
-  return users;
-}
-
-async function listVolumes() {
-  const { stdout } = await execFileAsync('podman', ['volume', 'ls', '--format', 'json'], { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 });
-  // The agent CLI volume is Loop's own, not project data — keep it out of reach.
-  const volumes = JSON.parse(stdout.trim() || '[]').filter(v => v.Name !== AGENTS_VOLUME);
-  const users = await volumeUsers();
-  return volumes.map(v => {
-    const project = v.Labels?.['io.podman.compose.project'] || v.Labels?.['com.docker.compose.project'] || null;
-    const containers = users.get(v.Name) || [];
-    return {
-      name: v.Name,
-      createdAt: v.CreatedAt,
-      project,
-      // null when the volume has no compose label, or its project was deleted.
-      projectLabel: project ? getProjectLabel(project) : null,
-      containers,
-      inUse: containers.some(c => ACTIVE_CONTAINER_STATES.has(c.state)),
-    };
-  }).sort((a, b) => (a.project || '￿').localeCompare(b.project || '￿') || a.name.localeCompare(b.name));
-}
 
 app.get('/api/volumes', async (req, res) => {
   try {
-    res.json(await listVolumes());
+    res.json(await runtime.listVolumes());
   } catch (err) {
     console.error('Volume list failed:', err.message);
     res.status(500).json({ error: err.message });
@@ -1287,19 +979,12 @@ app.get('/api/volumes', async (req, res) => {
 app.delete('/api/volumes/:name', async (req, res) => {
   const { name } = req.params;
   if (!VOLUME_NAME_RE.test(name)) return res.status(400).json({ error: 'invalid volume name' });
-  if (name === AGENTS_VOLUME) return res.status(400).json({ error: 'the agent CLI volume cannot be deleted' });
   try {
-    const active = ((await volumeUsers()).get(name) || []).filter(c => ACTIVE_CONTAINER_STATES.has(c.state));
-    if (active.length) {
-      return res.status(409).json({
-        error: `In use by running container${active.length > 1 ? 's' : ''} ${active.map(c => c.name).join(', ')} — stop the project first.`,
-      });
-    }
-    await execFileAsync('podman', ['volume', 'rm', '-f', name], { timeout: 60_000 });
+    await runtime.removeVolume(name);
     res.json({ ok: true });
   } catch (err) {
-    console.error(`Volume delete failed (${name}):`, err.message);
-    res.status(500).json({ error: (err.stderr || err.message).trim() });
+    if (!err.status) console.error(`Volume delete failed (${name}):`, err.message);
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -1364,8 +1049,7 @@ async function restoreComposeStates() {
     if (!p.hasCompose) continue;
     const repoPath = `/data/${p.id}/git`;
     try {
-      const { stdout } = await execFileAsync('podman', ['compose', '-p', p.id, 'ps', '-q'], { cwd: repoPath, env: composeEnv(p.id) });
-      if (stdout.trim()) {
+      if (await runtime.stackRunning(p.id, repoPath)) {
         setProjectStatus(p.id, 'running');
         notifyProjectStarted(p.id);
         startLogCapture(p.id, repoPath);
@@ -1398,7 +1082,7 @@ try {
 }
 
 try {
-  installCodexConfig();
+  installCodexConfig(runtime.capabilities());
 } catch (err) {
   console.error('[agent-cli] failed to install codex config:', err.message);
 }
@@ -1410,23 +1094,17 @@ writeAgentIndex();
 // background; sessions opened meanwhile wait for it in getOrCreateSession.
 ensureAgents();
 
-// Reclaim podman storage, at startup and then daily: sandbox images no project
+// Reclaim runtime storage, at startup and then daily: sandbox images no project
 // uses any more (edited fragments, deleted projects), then deleted projects'
-// compose images and volumes and superseded builds (storage-gc.js).
+// images and volumes and superseded builds.
 async function pruneStorage() {
-  try {
-    const projects = await getProjects();
-    await pruneSandboxImages(projects.map(p => `/data/${p.id}/git`));
-  } catch (err) {
-    console.error('[sandbox] image prune failed:', err.message);
-  }
-  try {
+  const projects = await getProjects();
+  await runtime.pruneStorage({
+    repoPaths: projects.map(p => `/data/${p.id}/git`),
     // A project counts as deleted only when its row AND its data dir are gone,
     // so an unreadable projects.json (which loads as an empty list) deletes nothing.
-    await pruneProjectStorage(id => getProjectLabel(id) !== null || existsSync(`/data/${id}`));
-  } catch (err) {
-    console.error('[gc] storage prune failed:', err.message);
-  }
+    isLiveProject: id => getProjectLabel(id) !== null || existsSync(`/data/${id}`),
+  }).catch(err => console.error('[gc] storage prune failed:', err.message));
 }
 pruneStorage();
 setInterval(pruneStorage, 24 * 60 * 60 * 1000).unref();

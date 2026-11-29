@@ -388,3 +388,19 @@ Newest last. Written as the work happens.
   (a)**, which changes nothing in the containers and is reversible.
 - **Optional:** a udev rule making `/dev/kvm` 0666, so KVM pods can use user
   namespaces too (finding 5).
+- **Stage 1 done, 2026-11-29.** `backend/src/runtime/` with the interface
+  documented in `runtime/index.js` and the podman driver in `runtime/podman/`
+  (`sessions`, `sandbox`, `stacks`, `storage`, `agents`). `storage-gc.js` was
+  folded into `runtime/podman/storage.js`. What a sandbox runs is now a
+  runtime-neutral `sessionSpec()` in `agent-cli.js`. `grep "'podman'" src`
+  matches only `runtime/podman/` (and the driver selector). Backend tests
+  added (`npm test`, `node:test`): the podman argv for claude/codex/shell is
+  checked flag-for-flag against the pre-refactor commands. `LOOP_DB_PATH`
+  overrides `data.js`'s database so tests can't touch a real instance.
+  *Verified:* tests; the backend boots on the host with an empty database and
+  serves the API (podman calls fail there as expected). *Not verified:* the
+  manual parity checklist inside a Docker instance. That needs a build of
+  `claude-inner`, which is blocked by the `archive.ubuntu.com` outage; run it
+  before cutover. *Deferred:* `LOOP_INSTANCE` naming and the `portRange`
+  overlap check move to the k8s side (Stage 3 `install.sh`), because renaming
+  podman compose projects would orphan running stacks.

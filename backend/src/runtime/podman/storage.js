@@ -1,16 +1,82 @@
-// Periodic cleanup of the podman storage volume. Left alone it only grows: every
-// `podman compose up --build` leaves the previous build behind as an untagged
-// image, and deleting a project leaves its compose images and named volumes in
-// place. (By 2026-10 it held ~3700 untagged images, ~40 GB.)
+// Podman storage: compose volumes (the Volumes UI) and cleanup of what deleted
+// projects and superseded builds leave behind.
 //
-// Sandbox images (`loop-sandbox:*`) are handled separately by pruneSandboxImages()
-// in sandbox-image.js. Pulled base images (node, golang, …) are kept as cache.
-
+// Left alone, podman storage only grows: every `podman compose up --build`
+// leaves the previous build behind as an untagged image, and deleting a project
+// leaves its compose images and named volumes in place. (By 2026-10 it held
+// ~3700 untagged images, ~40 GB.) Sandbox images (`loop-sandbox:*`) are handled
+// separately by pruneSandboxImages() in sandbox.js. Pulled base images (node,
+// golang, …) are kept as cache.
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { AGENTS_VOLUME } from './agent-toolchain.js';
+import { getProjectLabel } from '../../data.js';
+import { AGENTS_VOLUME } from './agents.js';
 
 const execFileAsync = promisify(execFile);
+
+const ACTIVE_CONTAINER_STATES = new Set(['running', 'paused', 'restarting', 'stopping']);
+
+// volume name -> [{ name, state }] of every container (any state) mounting it.
+async function volumeUsers() {
+  const users = new Map();
+  const { stdout: idsOut } = await execFileAsync('podman', ['ps', '-aq'], { timeout: 30_000 });
+  const ids = idsOut.trim().split('\n').filter(Boolean);
+  if (ids.length === 0) return users;
+  const { stdout } = await execFileAsync('podman', [
+    'inspect', '--format',
+    '{{.Name}}|{{.State.Status}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}},{{end}}{{end}}',
+    ...ids,
+  ], { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 }).catch(err => ({ stdout: err.stdout || '' }));
+  for (const line of stdout.trim().split('\n').filter(Boolean)) {
+    const [name, state, mounts = ''] = line.split('|');
+    for (const vol of mounts.split(',').filter(Boolean)) {
+      if (!users.has(vol)) users.set(vol, []);
+      users.get(vol).push({ name, state });
+    }
+  }
+  return users;
+}
+
+export async function listVolumes() {
+  const { stdout } = await execFileAsync('podman', ['volume', 'ls', '--format', 'json'], { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 });
+  // The agent CLI volume is Loop's own, not project data — keep it out of reach.
+  const volumes = JSON.parse(stdout.trim() || '[]').filter(v => v.Name !== AGENTS_VOLUME);
+  const users = await volumeUsers();
+  return volumes.map(v => {
+    const project = v.Labels?.['io.podman.compose.project'] || v.Labels?.['com.docker.compose.project'] || null;
+    const containers = users.get(v.Name) || [];
+    return {
+      name: v.Name,
+      createdAt: v.CreatedAt,
+      project,
+      // null when the volume has no compose label, or its project was deleted.
+      projectLabel: project ? getProjectLabel(project) : null,
+      containers,
+      inUse: containers.some(c => ACTIVE_CONTAINER_STATES.has(c.state)),
+    };
+  }).sort((a, b) => (a.project || '￿').localeCompare(b.project || '￿') || a.name.localeCompare(b.name));
+}
+
+
+// Delete one volume. Refused (status 409) while a running container mounts it;
+// stopped containers still referencing it are removed along with it (`-f`) —
+// compose recreates them on the next Run anyway.
+export async function removeVolume(name) {
+  if (name === AGENTS_VOLUME) {
+    throw Object.assign(new Error('the agent CLI volume cannot be deleted'), { status: 400 });
+  }
+  const active = ((await volumeUsers()).get(name) || []).filter(c => ACTIVE_CONTAINER_STATES.has(c.state));
+  if (active.length) {
+    throw Object.assign(new Error(
+      `In use by running container${active.length > 1 ? 's' : ''} ${active.map(c => c.name).join(', ')} — stop the project first.`,
+    ), { status: 409 });
+  }
+  try {
+    await execFileAsync('podman', ['volume', 'rm', '-f', name], { timeout: 60_000 });
+  } catch (err) {
+    throw new Error((err.stderr || err.message).trim());
+  }
+}
 
 // Only touch images and volumes that belong to a project that is gone. Callers
 // must pass an isLiveProject(id) that checks more than projects.json: data.js

@@ -16,45 +16,29 @@
 // CLIs come from the loop-agents volume (agent-toolchain.js), so updating them
 // never invalidates these images.
 //
-// The build runs inside the terminal session itself (see sandboxCommand), so its
-// output streams to the agent/shell tab the user is already looking at.
+// The build runs inside the terminal session itself (each runtime's
+// sandboxCommand), so its output streams to the agent/shell tab the user is
+// already looking at.
+//
+// This module is runtime-neutral. The runtime supplies an image backend:
+//   { baseImage, imageRepo, baseImageId(), imageExists(tag) }
+// baseImage/imageRepo name the images (e.g. `claude-inner` and `loop-sandbox`
+// under podman), baseImageId() identifies the base image's current contents for
+// the content hash, and imageExists(tag) says whether a build can be skipped.
 import { createHash } from 'crypto';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import {
   existsSync, readFileSync, readdirSync, lstatSync, readlinkSync, mkdirSync, writeFileSync, unlinkSync,
 } from 'fs';
 import { join } from 'path';
 import { getLayer, layerFragmentError } from './sandbox-layers.js';
 
-const execFileAsync = promisify(execFile);
-
-export const BASE_IMAGE = 'claude-inner';
-const IMAGE_REPO = 'loop-sandbox';
-const CONTEXT_DIR = '.loop';
-const FRAGMENT = `${CONTEXT_DIR}/sandbox.Dockerfile`;
+export const CONTEXT_DIR = '.loop';
+export const FRAGMENT = `${CONTEXT_DIR}/sandbox.Dockerfile`;
 const CONFIG_NAME = 'sandbox.json';
-const CONFIG = `${CONTEXT_DIR}/${CONFIG_NAME}`;
+export const CONFIG = `${CONTEXT_DIR}/${CONFIG_NAME}`;
 // Generated Dockerfiles live outside the repo, so the build context stays the
 // repo's own `.loop/` and building never dirties the working tree.
 const BUILD_DIR = '/tmp/loop-sandbox';
-
-// Stands in for the image name in a session's `podman run` argv until
-// sandboxCommand knows which image the session ends up on.
-export const IMAGE_PLACEHOLDER = '__LOOP_SANDBOX_IMAGE__';
-
-// The base image only changes when start.sh rebuilds it, i.e. before the backend
-// starts — so its id is fixed for this process.
-let baseImageId = null;
-async function getBaseImageId() {
-  if (!baseImageId) {
-    const { stdout } = await execFileAsync('podman', [
-      'image', 'inspect', BASE_IMAGE, '--format', '{{.Id}}',
-    ], { timeout: 30_000 });
-    baseImageId = stdout.trim();
-  }
-  return baseImageId;
-}
 
 // Hash of every path, file and symlink target under dir, in a stable order.
 // Top-level names in `skip` are left out.
@@ -118,7 +102,7 @@ export function removeSandboxFragment(repoPath) {
 //                                            dockerfile the text to build it
 //   { error, warnings }                    — the repo's setup can't be used
 //   { warnings }                           — nothing to add; use the base image
-async function resolveSandbox(repoPath) {
+async function resolveSandbox(repoPath, backend) {
   const warnings = [];
   let config;
   try {
@@ -143,19 +127,19 @@ async function resolveSandbox(repoPath) {
   if (layers.length === 0 && fragment === null) return { warnings };
 
   const hash = createHash('sha256');
-  hash.update(`${await getBaseImageId()}\0`);
+  hash.update(`${await backend.baseImageId()}\0`);
   for (const layer of layers) hash.update(`layer\0${layer.id}\0${layer.fragment}\0`);
   // sandbox.json is covered by the layers above; leaving it out lets repos that
   // list the same layers in a different order or format share one image.
   hashTree(hash, join(repoPath, CONTEXT_DIR), '', new Set([CONFIG_NAME]));
 
   const dockerfile = [
-    `FROM ${BASE_IMAGE}`,
+    `FROM ${backend.baseImage}`,
     ...layers.map(l => `# Library layer: ${l.id}\n${l.fragment.trim()}`),
     ...(fragment !== null ? [`# ${FRAGMENT}\n${fragment.trim()}`] : []),
   ].join('\n\n');
   return {
-    tag: `${IMAGE_REPO}:${hash.digest('hex').slice(0, 16)}`,
+    tag: `${backend.imageRepo}:${hash.digest('hex').slice(0, 16)}`,
     dockerfile: `${dockerfile}\n`,
     layers: layers.map(l => l.id),
     warnings,
@@ -163,52 +147,43 @@ async function resolveSandbox(repoPath) {
 }
 
 // What the project's sandbox resolves to right now, for the UI.
-export async function describeSandbox(repoPath) {
+export async function describeSandbox(repoPath, backend) {
   let resolved;
   try {
-    resolved = await resolveSandbox(repoPath);
+    resolved = await resolveSandbox(repoPath, backend);
   } catch (err) {
     resolved = { error: `Could not read ${CONTEXT_DIR}/: ${err.message}`, warnings: [] };
   }
-  const image = resolved.tag || BASE_IMAGE;
+  const image = resolved.tag || backend.baseImage;
   return {
     image,
-    built: resolved.tag ? await imageExists(resolved.tag) : true,
+    built: resolved.tag ? await backend.imageExists(resolved.tag) : true,
     layers: resolved.layers || [],
     error: resolved.error || null,
     warnings: resolved.warnings,
   };
 }
 
-async function imageExists(tag) {
-  try {
-    await execFileAsync('podman', ['image', 'exists', tag], { timeout: 30_000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // What a session starting now needs: { image } when it can start right away, or
 // a build/warning step to run in the terminal first. Never throws — any problem
 // degrades to the base image with a warning shown in the terminal.
-export async function prepareSandbox(repoPath) {
+export async function prepareSandbox(repoPath, backend) {
   let resolved;
   try {
-    resolved = await resolveSandbox(repoPath);
+    resolved = await resolveSandbox(repoPath, backend);
   } catch (err) {
     resolved = { error: `Could not read ${CONTEXT_DIR}/: ${err.message}`, warnings: [] };
   }
   const notes = [...resolved.warnings];
   if (resolved.error) notes.push(`${resolved.error} Starting on the base image.`);
   const warning = notes.join('\n') || undefined;
-  if (!resolved.tag) return { image: BASE_IMAGE, warning };
-  if (await imageExists(resolved.tag)) return { image: resolved.tag, warning };
+  if (!resolved.tag) return { image: backend.baseImage, warning };
+  if (await backend.imageExists(resolved.tag)) return { image: resolved.tag, warning };
 
   mkdirSync(BUILD_DIR, { recursive: true });
-  const dockerfile = join(BUILD_DIR, `${resolved.tag.split(':')[1]}.Dockerfile`);
+  const dockerfile = join(BUILD_DIR, `${resolved.tag.split(':').pop()}.Dockerfile`);
   writeFileSync(dockerfile, resolved.dockerfile);
-  // podman needs a context directory even when only library layers are used.
+  // A build needs a context directory even when only library layers are used.
   const context = join(repoPath, CONTEXT_DIR);
   mkdirSync(context, { recursive: true });
   return {
@@ -218,83 +193,14 @@ export async function prepareSandbox(repoPath) {
   };
 }
 
-// Builds (if needed) then execs the session's `podman run`, all inside the PTY:
-//   $1 warning  $2 tag  $3 dockerfile  $4 context  $5 base image  $6… run argv
-// The agent and shell tabs, or two workstreams with the same .loop/, can start
-// the same build at once; flock makes the later ones wait and then find the
-// image already there. A failed build falls back to the base image so the agent
-// still starts — and can fix the fragment.
-const BUILD_SCRIPT = `
-warning=$1 tag=$2 dockerfile=$3 context=$4 img=$5
-shift 5
-if [ -n "$warning" ]; then
-  printf '\\033[33m%s\\033[0m\\n' "$warning"
-  sleep 3
-fi
-if [ -n "$tag" ]; then
-  exec 9>"$dockerfile.lock"
-  if ! flock -n 9; then
-    printf 'Waiting for another session building this sandbox image...\\n'
-    flock 9
-  fi
-  if podman image exists "$tag"; then
-    img=$tag
-  else
-    printf '\\033[36mBuilding sandbox image from ${CONTEXT_DIR}/ ...\\033[0m\\n'
-    if podman build --pull=never --label loop.sandbox=1 -t "$tag" -f "$dockerfile" "$context"; then
-      img=$tag
-    else
-      printf '\\033[31mSandbox image build failed - starting on the base image. Fix ${FRAGMENT} or the layers in ${CONFIG}, then restart the sandbox.\\033[0m\\n'
-      sleep 5
-    fi
-  fi
-  exec 9>&-
-fi
-for arg; do
-  shift
-  [ "$arg" = "${IMAGE_PLACEHOLDER}" ] && arg=$img
-  set -- "$@" "$arg"
-done
-exec "$@"
-`;
-
-// The argv to spawn for a session, given its `podman run` argv (with
-// IMAGE_PLACEHOLDER as the image) and the result of prepareSandbox.
-export function sandboxCommand(sandbox, runArgv) {
-  if (!sandbox.build && !sandbox.warning) {
-    return runArgv.map(a => (a === IMAGE_PLACEHOLDER ? sandbox.image : a));
-  }
-  const { tag = '', dockerfile = '', context = '' } = sandbox.build || {};
-  return [
-    'sh', '-c', BUILD_SCRIPT, 'loop-sandbox',
-    sandbox.warning || '', tag, dockerfile, context, BASE_IMAGE,
-    ...runArgv,
-  ];
-}
-
-// Remove `loop-sandbox:*` images no project's current `.loop/` resolves to —
-// left behind by edited fragments and deleted projects. `podman rmi` without -f
-// refuses images a container still uses, so a running sandbox keeps its image.
-// Layers shared with a current image stay, so a rebuild after a small edit is
-// still mostly cached.
-export async function pruneSandboxImages(repoPaths) {
+// The tag each repo's current `.loop/` resolves to, for image cleanup: any
+// sandbox image not in this set was left behind by an edited fragment or a
+// deleted project.
+export async function currentSandboxTags(repoPaths, backend) {
   const keep = new Set();
   for (const repoPath of repoPaths) {
-    const resolved = await resolveSandbox(repoPath).catch(() => null);
+    const resolved = await resolveSandbox(repoPath, backend).catch(() => null);
     if (resolved?.tag) keep.add(resolved.tag);
   }
-  const { stdout } = await execFileAsync('podman', [
-    'images', '--filter', 'label=loop.sandbox=1', '--format', '{{.Repository}}:{{.Tag}}',
-  ], { timeout: 30_000 });
-  const stale = stdout.trim().split('\n').filter(Boolean)
-    .map(ref => ref.replace(/^localhost\//, ''))
-    .filter(tag => tag.startsWith(`${IMAGE_REPO}:`) && !keep.has(tag));
-  for (const tag of stale) {
-    try {
-      await execFileAsync('podman', ['rmi', tag], { timeout: 120_000 });
-      console.log(`[sandbox] removed unused image ${tag}`);
-    } catch {
-      // Still in use by a running sandbox — try again next time.
-    }
-  }
+  return keep;
 }

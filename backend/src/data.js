@@ -15,7 +15,9 @@ process.env.GIT_CONFIG_GLOBAL = '/claudeconfig/gitconfig';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const DB_PATH = join(__dirname, '../../data/projects.json');
+// LOOP_DB_PATH overrides it for tests, which must never load (or apply the git
+// identity from) a real instance's projects.json.
+const DB_PATH = process.env.LOOP_DB_PATH || join(__dirname, '../../data/projects.json');
 
 // `timezone` is an IANA zone name; it is passed to the sandbox containers as TZ
 // so Claude Code (and anything else in there) reports the user's local time.

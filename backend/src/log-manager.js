@@ -1,5 +1,4 @@
-import { spawn } from 'child_process';
-import { composeEnv } from './data.js';
+import { runtime } from './runtime/index.js';
 
 const MAX_BYTES = 1024 * 1024; // 1MB rolling window
 
@@ -50,57 +49,39 @@ function _send(res, event, data) {
 }
 
 const buffers = new Map(); // projectId -> LogBuffer
-const procs = new Map();   // projectId -> ChildProcess
+const follows = new Map(); // projectId -> { stop() } from runtime.followStackLogs
+
+function stopFollow(projectId) {
+  const existing = follows.get(projectId);
+  if (existing) { follows.delete(projectId); existing.stop(); }
+}
 
 export function startBuildCapture(projectId) {
-  const existing = procs.get(projectId);
-  if (existing) { existing.kill(); procs.delete(projectId); }
+  stopFollow(projectId);
   const buf = new LogBuffer();
   buffers.set(projectId, buf);
   return buf;
 }
 
 // `since` (an RFC 3339 timestamp) skips output already forwarded to the buffer
-// while `compose up` was still running.
+// while the stack was still starting.
 export function startLogCapture(projectId, repoPath, since = null) {
-  // Kill any existing capture process
-  const existing = procs.get(projectId);
-  if (existing) { existing.kill(); procs.delete(projectId); }
-
+  stopFollow(projectId);
   // Append to existing buffer (build output may already be there)
   const buf = getOrCreateBuffer(projectId);
-
-  const args = ['compose', '-p', projectId, 'logs', '-f', ...(since ? ['--since', since] : [])];
-  const proc = spawn('podman', args, { cwd: repoPath, env: composeEnv(projectId) });
-  procs.set(projectId, proc);
-
-  let pending = '';
-  const onData = (chunk) => {
-    pending += chunk.toString();
-    let nl;
-    while ((nl = pending.indexOf('\n')) !== -1) {
-      buf.add(pending.slice(0, nl));
-      pending = pending.slice(nl + 1);
-    }
-  };
-
-  buf.add('[loop] Following container logs (podman compose logs -f)');
-  proc.stdout.on('data', onData);
-  proc.stderr.on('data', onData);
-  proc.on('error', (err) => buf.add(`[loop] Could not follow container logs: ${err.message}`));
-  proc.on('close', (code, signal) => {
-    if (pending.trim()) buf.add(pending);
-    // A capture we replaced or stopped ourselves is expected to end; any other
-    // exit means the containers went away or compose failed, so say so.
-    if (procs.get(projectId) !== proc) return;
-    procs.delete(projectId);
-    buf.add(`[loop] Container log stream ended (${signal ? `signal ${signal}` : `exit code ${code}`}) — containers may have stopped`);
+  const follow = runtime.followStackLogs(projectId, repoPath, since, {
+    onLine: (line) => buf.add(line),
+    onEnd: (why) => {
+      if (follows.get(projectId) !== follow) return;
+      follows.delete(projectId);
+      buf.add(`[loop] Container log stream ended (${why}) — containers may have stopped`);
+    },
   });
+  follows.set(projectId, follow);
 }
 
 export function stopLogCapture(projectId) {
-  const proc = procs.get(projectId);
-  if (proc) { proc.kill(); procs.delete(projectId); }
+  stopFollow(projectId);
   // Keep the buffer so users can read logs after stop
 }
 
