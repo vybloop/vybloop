@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { translateStack, fillImages, stackPodName, KVM_RESOURCE, GPU_RESOURCE } from '../src/runtime/k8s/compose.js';
+import { translateStack, fillImages, stackPodName, KVM_RESOURCE, GPU_RUNTIME_CLASS } from '../src/runtime/k8s/compose.js';
 
 // Synthetic models in the shape `docker compose config --format json` emits
 // (normalized: absolute paths, long-form ports and volumes, null command).
@@ -121,14 +121,30 @@ test('KVM devices request the device-plugin resource and skip the user namespace
   assert.throws(() => translateStack(model({ os: svc({ devices: ['/dev/fuse:/dev/fuse'] }) }), ctx()), /only \/dev\/kvm/);
 });
 
-test('GPU reservations use the standard compose syntax', () => {
-  const gpuSvc = (count) => svc({
-    deploy: { resources: { reservations: { devices: [{ driver: 'nvidia', count, capabilities: [['gpu']] }] } } },
+test('GPU reservations use the standard compose syntax, mapped like Docker --gpus', () => {
+  const gpuSvc = (device) => svc({
+    deploy: { resources: { reservations: { devices: [{ driver: 'nvidia', capabilities: [['gpu']], ...device }] } } },
   });
   const caps = { kvm: false, gpu: true, gpuCount: 2, userns: true };
-  assert.equal(translateStack(model({ ml: gpuSvc('all') }), ctx({ caps })).pod.spec.containers[0].resources.limits[GPU_RESOURCE], 2);
-  assert.equal(translateStack(model({ ml: gpuSvc(1) }), ctx({ caps })).pod.spec.containers[0].resources.limits[GPU_RESOURCE], 1);
-  assert.throws(() => translateStack(model({ ml: gpuSvc(1) }), ctx()), /no GPU device plugin/);
+  const run = (device, c = caps) => translateStack(model({ ml: gpuSvc(device), web: svc() }), ctx({ caps: c })).pod.spec;
+  const env = (spec, name) => spec.containers[0].env.find(e => e.name === name)?.value;
+
+  const all = run({ count: 'all' });
+  assert.equal(all.runtimeClassName, GPU_RUNTIME_CLASS);
+  assert.equal(all.hostUsers, undefined, 'no user namespace with a GPU');
+  assert.equal(env(all, 'NVIDIA_VISIBLE_DEVICES'), 'all');
+  assert.equal(env(all, 'NVIDIA_DRIVER_CAPABILITIES'), 'compute,utility');
+  assert.equal(all.containers[1].env?.find(e => e.name === 'NVIDIA_VISIBLE_DEVICES'), undefined, 'only the service that asked');
+  assert.equal(env(run({}), 'NVIDIA_VISIBLE_DEVICES'), 'all', 'no count = all');
+  assert.equal(env(run({ count: 2 }), 'NVIDIA_VISIBLE_DEVICES'), '0,1');
+  assert.equal(env(run({ device_ids: ['1'] }), 'NVIDIA_VISIBLE_DEVICES'), '1');
+  assert.equal(env(run({ count: 1, capabilities: [['gpu', 'graphics', 'utility']] }), 'NVIDIA_DRIVER_CAPABILITIES'), 'graphics,utility');
+  assert.throws(() => run({ count: 3 }), /reserves 3 GPUs, but this host has 2/);
+  assert.throws(() => run({ count: 1 }, { ...caps, gpu: false, gpuCount: 0 }), /no GPU set up for Loop/);
+
+  const plain = translateStack(model({ web: svc() }), ctx({ caps })).pod.spec;
+  assert.equal(plain.runtimeClassName, undefined);
+  assert.equal(plain.hostUsers, false);
 });
 
 test('host networking is opt-in per project', () => {

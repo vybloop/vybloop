@@ -601,3 +601,27 @@ Newest last. Written as the work happens.
   when the image build failed; builds now fail the script instead.
 - The old Docker containers and volumes (`claudeproj_*`, `tasha_*_tasha`) are
   still there; removing them is the last cleanup.
+
+## Stage 6 prep (2026-11-29)
+
+- **GPU design change: no NVIDIA device plugin.** Pods get GPUs the way
+  Docker's `--gpus` does: `runtimeClassName: nvidia` plus
+  `NVIDIA_VISIBLE_DEVICES` (sandboxes `all`; compose `count: N` = the first N,
+  `all`, `device_ids`; `NVIDIA_DRIVER_CAPABILITIES` from the reservation's
+  capabilities, default `compute,utility`). Every pod can use every GPU and
+  they compete for VRAM, which is what was wanted, with no time-slicing config
+  and no k8s accounting (irrelevant on one node). `k8s/shared/nvidia.yaml` is
+  not needed. GPU pods run without a user namespace until the NVIDIA hook is
+  confirmed to work in one (test on the GPU machine: flip it in
+  `sessions.js`/`compose.js` and run `nvidia-smi` in a sandbox).
+- k3s creates the `nvidia` RuntimeClass even with no NVIDIA runtime, so
+  `install.sh` proves it: with `nvidia-smi` on the host it requires
+  `nvidia-container-runtime`, then runs `nvidia-smi -L` in a test pod and
+  fails fast with the kubelet's reason if that doesn't work (typically: the
+  toolkit was installed after k3s started; restart k3s). `LOOP_NO_GPU=1`
+  installs without GPU support.
+- `install.sh` checks `/etc/rancher/k3s/registries.yaml` has the plain-HTTP
+  mirror for `127.0.0.1:5005` (only printed before for a fresh k3s), and
+  prints the fix.
+- Untested on real hardware: the GPU path (this machine has no GPU). The
+  failure path was exercised here with a fake `nvidia-smi`.

@@ -36,7 +36,12 @@ const HEALTHCHECK_KEYS = new Set(['test', 'interval', 'timeout', 'retries', 'sta
 const DEPLOY_KEYS = new Set(['resources']);
 
 export const KVM_RESOURCE = 'loop.internal/kvm';
-export const GPU_RESOURCE = 'nvidia.com/gpu';
+// GPUs go to pods the way Docker's `--gpus` gives them to containers: the
+// NVIDIA container runtime (RuntimeClass `nvidia`, which k3s sets up when it
+// finds nvidia-container-toolkit) exposes the devices NVIDIA_VISIBLE_DEVICES
+// names. No device plugin and no k8s accounting, so every pod can use every GPU
+// and they compete for VRAM, as under Docker.
+export const GPU_RUNTIME_CLASS = 'nvidia';
 export const SEED_IMAGE = 'docker.io/library/busybox:1.37';
 
 class TranslateError extends Error {}
@@ -101,24 +106,43 @@ function probe(hc, where) {
   };
 }
 
-// The GPU request in deploy.resources.reservations.devices, as a count (or
-// 'all'), or 0 when there is none.
-function gpuRequest(devices, where) {
-  let count = 0;
-  for (const d of devices || []) {
+// The GPU request in deploy.resources.reservations.devices as the NVIDIA
+// runtime's env ({ devices, capabilities }), or null when there is none. Like
+// Docker: `count: N` is the first N GPUs, `all` (or no count) every GPU,
+// `device_ids` those GPUs; capabilities besides `gpu` (compute, utility,
+// graphics…) become NVIDIA_DRIVER_CAPABILITIES (default compute,utility).
+function gpuRequest(devices, where, gpuCount) {
+  if (!devices?.length) return null;
+  let all = false;
+  const ids = new Set();
+  const driverCaps = new Set();
+  for (const d of devices) {
     const caps = (d.capabilities || []).flat();
     if (!caps.includes('gpu')) fail(`${where}: only GPU device reservations are supported`);
     if (d.driver && d.driver !== 'nvidia') fail(`${where}: GPU driver "${d.driver}" is not supported (nvidia only)`);
-    if (d.device_ids) fail(`${where}: GPU device_ids are not supported; use count`);
-    if (d.count === 'all' || d.count === -1 || d.count === undefined) count = 'all';
-    else if (count !== 'all') count += Number(d.count);
+    for (const c of caps) if (c !== 'gpu') driverCaps.add(c);
+    if (d.device_ids) {
+      if (d.count !== undefined) fail(`${where}: GPU count and device_ids can't be combined`);
+      for (const id of d.device_ids) ids.add(String(id));
+    } else if (d.count === 'all' || d.count === -1 || d.count === undefined) {
+      all = true;
+    } else {
+      const n = Number(d.count);
+      if (!Number.isInteger(n) || n < 1) fail(`${where}: GPU count "${d.count}" is not a positive number`);
+      // (No GPU at all is reported by the caller.)
+      if (gpuCount && n > gpuCount) fail(`${where}: reserves ${n} GPUs, but this host has ${gpuCount}`);
+      for (let k = 0; k < n; k++) ids.add(String(k));
+    }
   }
-  return count;
+  return {
+    devices: all ? 'all' : [...ids].join(','),
+    capabilities: driverCaps.size ? [...driverCaps].join(',') : 'compute,utility',
+  };
 }
 
-function resources(deploy, where) {
+function resources(deploy, where, gpuCount) {
   const out = { limits: {}, requests: {} };
-  if (!deploy) return { out, gpu: 0 };
+  if (!deploy) return { out, gpu: null };
   for (const k of Object.keys(deploy)) if (!DEPLOY_KEYS.has(k)) fail(`${where}: deploy.${k} is not supported`);
   const r = deploy.resources || {};
   for (const k of Object.keys(r)) if (!['limits', 'reservations'].includes(k)) fail(`${where}: deploy.resources.${k} is not supported`);
@@ -132,7 +156,7 @@ function resources(deploy, where) {
   conv(r.limits, out.limits, 'limits');
   conv(r.reservations, out.requests, 'reservations');
   if (r.limits?.devices) fail(`${where}: device limits are not supported; reserve GPUs under reservations.devices`);
-  return { out, gpu: gpuRequest(r.reservations?.devices, where) };
+  return { out, gpu: gpuRequest(r.reservations?.devices, where, gpuCount) };
 }
 
 const RESTART = { no: 'Never', always: 'Always', 'unless-stopped': 'Always', 'on-failure': 'OnFailure' };
@@ -174,6 +198,7 @@ export function translateStack(model, ctx) {
   const restarts = new Map(); // container -> its compose restart policy
   let hostNetwork = false;
   let kvm = false;
+  let usesGpu = false;
   let init = false;
   const hostAliases = [];
 
@@ -310,10 +335,15 @@ export function translateStack(model, ctx) {
       c.resources.limits[KVM_RESOURCE] = 1;
     }
 
-    const { out: res, gpu } = resources(s.deploy, where);
+    const { out: res, gpu } = resources(s.deploy, where, ctx.caps.gpuCount || 0);
     if (gpu) {
-      if (!ctx.caps.gpu) fail(`${where}: reserves a GPU, but this host has no GPU device plugin`);
-      res.limits[GPU_RESOURCE] = gpu === 'all' ? (ctx.caps.gpuCount || 1) : gpu;
+      if (!ctx.caps.gpu) fail(`${where}: reserves a GPU, but this host has no GPU set up for Loop`);
+      usesGpu = true;
+      c.env = [
+        ...(c.env || []).filter(e => !['NVIDIA_VISIBLE_DEVICES', 'NVIDIA_DRIVER_CAPABILITIES'].includes(e.name)),
+        { name: 'NVIDIA_VISIBLE_DEVICES', value: gpu.devices },
+        { name: 'NVIDIA_DRIVER_CAPABILITIES', value: gpu.capabilities },
+      ];
     }
     if (Object.keys(res.limits).length || Object.keys(res.requests).length) {
       c.resources = {
@@ -391,9 +421,12 @@ export function translateStack(model, ctx) {
     ...(init ? { shareProcessNamespace: true } : {}),
     ...(hostNetwork ? { hostNetwork: true, dnsPolicy: 'ClusterFirstWithHostNet' } : {}),
     // A user namespace when the node supports one. Not with host networking
-    // (Kubernetes forbids the combination) or KVM (Ubuntu's /dev/kvm is
-    // root:kvm 0660, which a user-namespaced root can't open).
-    ...(ctx.caps.userns && !hostNetwork && !kvm ? { hostUsers: false } : {}),
+    // (Kubernetes forbids the combination), KVM (Ubuntu's /dev/kvm is
+    // root:kvm 0660, which a user-namespaced root can't open) or a GPU (the
+    // NVIDIA runtime's hook isn't known to work in one).
+    ...(ctx.caps.userns && !hostNetwork && !kvm && !usesGpu ? { hostUsers: false } : {}),
+    // Containers that don't set NVIDIA_VISIBLE_DEVICES get no GPU from it.
+    ...(usesGpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
     ...(hostAliases.length ? { hostAliases } : {}),
     ...(initContainers.length ? { initContainers } : {}),
     containers,

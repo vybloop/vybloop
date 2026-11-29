@@ -31,7 +31,7 @@ The first install takes a few minutes while the sandbox base image builds and th
 
 ## How projects are isolated
 
-Each project's agent and shell run in their own **sandbox pod**, and its `docker-compose.yml` stack runs as one pod too, in the instance's work namespace. An admission policy keeps those pods unprivileged: no privileged mode or added capabilities, no host namespaces (host networking only for projects you opt in), and host directories only from the instance's data and state. A network policy lets them reach the internet, the host and each other, but not the rest of your LAN. KVM (and NVIDIA GPUs, where set up) are passed through as device resources.
+Each project's agent and shell run in their own **sandbox pod**, and its `docker-compose.yml` stack runs as one pod too, in the instance's work namespace. An admission policy keeps those pods unprivileged: no privileged mode or added capabilities, no host namespaces (host networking only for projects you opt in), and host directories only from the instance's data and state. A network policy lets them reach the internet, the host and each other, but not the rest of your LAN. KVM is passed through as a device resource, and NVIDIA GPUs (with nvidia-container-toolkit installed before k3s) are shared by every sandbox, as with Docker's `--gpus all`.
 
 Loop itself is the trusted part: it runs as root on the host network and creates those pods, and every agent can do anything its sandbox can, including pushing with your GitHub credentials. **Do not expose VybLoop to untrusted networks.** It has no built-in authentication.
 

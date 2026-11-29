@@ -7,11 +7,12 @@ import { describeSandbox, pruneSandboxImages } from './sandbox.js';
 import { agentVersions, installAgents } from './agents.js';
 import * as stacks from './stacks.js';
 import * as storage from './storage.js';
-import { KVM_RESOURCE, GPU_RESOURCE } from './compose.js';
+import { KVM_RESOURCE } from './compose.js';
 
-// What the node offers, read once at startup: device-plugin resources say
-// whether KVM / GPUs are there. User namespaces and /dev/kvm's mode can't be
-// seen through the API, so install.sh passes what it found on the host.
+// What the node offers, read once at startup: the KVM device plugin's resource
+// says whether KVM is there. GPUs, user namespaces and /dev/kvm's mode can't be
+// seen through the API, so install.sh passes what it found (and tested) on the
+// host.
 async function init() {
   let alloc = {};
   try {
@@ -20,12 +21,11 @@ async function init() {
   } catch (err) {
     console.error('[k8s] could not read the node (capabilities default to none):', err.message);
   }
-  const gpuSlots = Number(alloc[GPU_RESOURCE] || 0);
+  const gpuCount = Number(process.env.LOOP_GPU_COUNT || 0);
   const caps = {
     kvm: Number(String(alloc[KVM_RESOURCE] || '0').replace(/k$/, '000')) > 0,
-    gpu: gpuSlots > 0,
-    // Physical GPUs; with time-slicing the node advertises several slots each.
-    gpuCount: gpuSlots > 0 ? Number(process.env.LOOP_GPU_COUNT || 1) : 0,
+    gpu: gpuCount > 0,
+    gpuCount,
     userns: process.env.LOOP_USERNS !== '0',
     kvmWorldRw: process.env.LOOP_KVM_WORLD_RW === '1',
   };

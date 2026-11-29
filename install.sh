@@ -11,12 +11,14 @@
 #   --only-loop  rebuild and roll out Loop's image only (what dev.sh does)
 #
 # Environment:
+#   LOOP_NO_GPU      set to install without GPU support on a machine with one.
 #   LOOP_APT_MIRROR  Ubuntu mirror for building the sandbox base image, e.g.
 #                    http://mirrors.edge.kernel.org/ubuntu, when
 #                    archive.ubuntu.com is unreachable. Baked into that image.
 #   KUBECONFIG       defaults to ~/.kube/config.
 #
-# Needs sudo only if k3s isn't installed yet (it prints what it would run).
+# Never runs sudo itself: host setup it needs (k3s, the inotify limit, the
+# NVIDIA toolkit) it checks for and prints the commands.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")" && pwd)
@@ -86,7 +88,9 @@ CFG
   curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -
   mkdir -p ~/.kube && sudo install -o "$USER" -m 600 /etc/rancher/k3s/k3s.yaml ~/.kube/config
 
-then rerun ./install.sh.
+then rerun ./install.sh. With an NVIDIA GPU, install the driver and
+nvidia-container-toolkit before k3s: k3s registers the NVIDIA runtime only if
+it finds the toolkit when it starts.
 EOF
   exit 1
 fi
@@ -99,6 +103,18 @@ if [ "$INOTIFY" -lt 8192 ]; then
   die "fs.inotify.max_user_instances is $INOTIFY; Loop needs more (pods share root's). Raise it with:
     echo 'fs.inotify.max_user_instances = 8192' | sudo tee /etc/sysctl.d/90-loop.conf && sudo sysctl --system"
 fi
+# Loop's images come from the local registry over plain HTTP; without this k3s
+# pulls them over HTTPS and every pod fails with ErrImagePull.
+if ! grep -qs '127.0.0.1:5005' /etc/rancher/k3s/registries.yaml; then
+  die "k3s isn't set up to pull from Loop's local registry (/etc/rancher/k3s/registries.yaml). Add it and restart k3s:
+    sudo tee -a /etc/rancher/k3s/registries.yaml >/dev/null <<'CFG'
+mirrors:
+  \"127.0.0.1:5005\":
+    endpoint: [\"http://127.0.0.1:5005\"]
+CFG
+    sudo systemctl restart k3s
+  (If the file already has a mirrors: section, add the entry under it instead.)"
+fi
 NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 note "node $(kubectl get nodes -o jsonpath='{.items[0].metadata.name}') ($NODE_IP), $(kubectl version -o json | sed -n 's/.*"gitVersion": "\(v[^"]*\)".*/\1/p' | tail -1)"
 
@@ -110,12 +126,48 @@ if [ "$ONLY_LOOP" = 0 ]; then
     kubectl apply -f "$REPO/k8s/shared/kvm-device-plugin.yaml" >/dev/null
     note "KVM device plugin applied"
   fi
-  if command -v nvidia-smi >/dev/null && [ -f "$REPO/k8s/shared/nvidia.yaml" ]; then
-    kubectl apply -f "$REPO/k8s/shared/nvidia.yaml" >/dev/null
-    note "NVIDIA runtime class and device plugin applied"
-  fi
   kubectl -n loop-infra rollout status deploy/zot --timeout=300s >/dev/null
   kubectl -n loop-infra rollout status deploy/buildkitd --timeout=300s >/dev/null
+fi
+
+# GPUs: no device plugin. Pods get them like Docker's --gpus: the NVIDIA runtime
+# (RuntimeClass nvidia, set up by k3s when it finds nvidia-container-toolkit)
+# exposes what NVIDIA_VISIBLE_DEVICES names. k3s creates the RuntimeClass even
+# without the toolkit, so check it for real: run nvidia-smi in a pod.
+GPU_COUNT=0
+if [ "$ONLY_LOOP" = 0 ] && [ -z "${LOOP_NO_GPU:-}" ] && command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+  step "NVIDIA GPU"
+  gpus=$(nvidia-smi -L | grep -c '^GPU ')
+  command -v nvidia-container-runtime >/dev/null || die "found $gpus NVIDIA GPU(s) but not nvidia-container-toolkit. Install it
+    (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
+    then restart k3s so it registers the NVIDIA runtime:  sudo systemctl restart k3s
+  Or install without GPU support: LOOP_NO_GPU=1 ./install.sh"
+  kubectl -n loop-infra delete pod gpu-check --ignore-not-found --wait=true >/dev/null
+  kubectl -n loop-infra apply -f - >/dev/null <<'POD'
+{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "gpu-check", "namespace": "loop-infra"},
+ "spec": {"restartPolicy": "Never", "runtimeClassName": "nvidia",
+  "containers": [{"name": "gpu-check", "image": "docker.io/library/ubuntu:24.04", "command": ["nvidia-smi", "-L"],
+   "env": [{"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"}, {"name": "NVIDIA_DRIVER_CAPABILITIES", "value": "utility"}]}]}}
+POD
+  for _ in $(seq 90); do # up to 3 min, mostly the image pull
+    case "$(kubectl -n loop-infra get pod gpu-check -o jsonpath='{.status.phase}')" in Succeeded|Failed) break ;; esac
+    # A missing or broken runtime doesn't fix itself; don't wait it out.
+    kubectl -n loop-infra get events --field-selector involvedObject.name=gpu-check,reason=FailedCreatePodSandBox -o name | grep -q . && break
+    sleep 2
+  done
+  check=$(kubectl -n loop-infra logs gpu-check 2>/dev/null || true)
+  if ! grep -q '^GPU ' <<<"$check"; then
+    why=$( { printf '%s\n' "$check"; kubectl -n loop-infra get events --field-selector involvedObject.name=gpu-check \
+      -o jsonpath='{range .items[*]}{.message}{"\n"}{end}'; } | grep . | tail -1 | sed 's/^/    /')
+    kubectl -n loop-infra delete pod gpu-check --ignore-not-found >/dev/null
+    die "a pod with the nvidia runtime couldn't use the GPU:
+$why
+  If nvidia-container-toolkit was installed after k3s started, restart k3s:  sudo systemctl restart k3s
+  Or install without GPU support: LOOP_NO_GPU=1 ./install.sh"
+  fi
+  kubectl -n loop-infra delete pod gpu-check --ignore-not-found >/dev/null
+  GPU_COUNT=$gpus
+  note "$gpus GPU(s), shared by every sandbox and by stacks that reserve them"
 fi
 
 if [ ! -x "$BUILDCTL" ]; then
@@ -160,7 +212,6 @@ if [ "$ONLY_LOOP" = 0 ]; then
   USERNS=1
   KVM_WORLD_RW=0
   if [ -c /dev/kvm ] && [ "$(stat -c %a /dev/kvm)" = 666 ]; then KVM_WORLD_RW=1; fi
-  GPU_COUNT=$(command -v nvidia-smi >/dev/null && nvidia-smi -L 2>/dev/null | wc -l || echo 0)
 
   render "$REPO/k8s/instance/namespaces.yaml" | kubectl apply -f - >/dev/null
   render "$REPO/k8s/instance/rbac.yaml" | kubectl apply -f - >/dev/null

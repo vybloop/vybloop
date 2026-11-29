@@ -1,4 +1,4 @@
-# Offers /dev/kvm to pods as the extended resource squat.ai/kvm, so sandboxes
+# Offers /dev/kvm to pods as the extended resource loop.internal/kvm, so sandboxes
 # and compose services get KVM without being privileged. KVM isn't an exclusive
 # device: 'count' just caps how many pods can hold it at once.
 # install.sh applies this only when /dev/kvm exists on the host.

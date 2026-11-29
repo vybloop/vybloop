@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { getOrNull, deletePods, selector } from './kubectl.js';
 import { boundedName } from './compose.js';
-import { KVM_RESOURCE, GPU_RESOURCE } from './compose.js';
+import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, hostRepoPath } from './instance.js';
 import { prepareSandbox, BUILDKIT_ADDR } from './sandbox.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
@@ -43,12 +43,18 @@ export function sessionPod({ projectId, type, spec, image }) {
   ];
   const limits = {};
   if (caps.kvm) limits[KVM_RESOURCE] = 1;
-  // Every sandbox sees every GPU, as with Docker's `--gpus all`. Time-slicing
-  // makes each physical GPU many schedulable slots, so sandboxes share them.
-  if (caps.gpu) limits[GPU_RESOURCE] = caps.gpuCount || 1;
+  // Every sandbox sees every GPU, as with Docker's `--gpus all` (see
+  // GPU_RUNTIME_CLASS in compose.js); they share them.
+  if (caps.gpu) {
+    env.push(
+      { name: 'NVIDIA_VISIBLE_DEVICES', value: 'all' },
+      { name: 'NVIDIA_DRIVER_CAPABILITIES', value: 'all' },
+    );
+  }
   // A user namespace when the node supports one, unless /dev/kvm can't be
-  // opened from one (Ubuntu's default root:kvm 0660).
-  const userns = caps.userns && (!caps.kvm || caps.kvmWorldRw);
+  // opened from one (Ubuntu's default root:kvm 0660), or with a GPU (the
+  // NVIDIA runtime's hook isn't known to work in one).
+  const userns = caps.userns && (!caps.kvm || caps.kvmWorldRw) && !caps.gpu;
   return {
     apiVersion: 'v1',
     kind: 'Pod',
@@ -65,7 +71,7 @@ export function sessionPod({ projectId, type, spec, image }) {
       // The pause process is PID 1 and reaps orphans.
       shareProcessNamespace: true,
       ...(userns ? { hostUsers: false } : {}),
-      ...(caps.gpu ? { runtimeClassName: 'nvidia' } : {}),
+      ...(caps.gpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
       containers: [{
         name: 'main',
         image,
