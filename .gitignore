@@ -10,5 +10,3 @@ frontend/dist/
 /.k3s-test/
 # Per-instance state of the k8s runtime
 /state/
-# Leftovers of the removed podman-web prototype (untracked local data)
-/podman-web/
