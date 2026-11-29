@@ -7,3 +7,4 @@ tasha/
 frontend/dist/
 # GitHub App private key — secret, mounted into the container (never committed)
 *.pem
+/bin/

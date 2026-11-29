@@ -1,0 +1,7 @@
+# Shared infrastructure used by every Loop instance on this host.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: loop-infra
+  labels:
+    app.kubernetes.io/part-of: loop

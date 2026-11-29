@@ -328,3 +328,63 @@ Newest last. Written as the work happens.
   The admin kubeconfig is in `~/.kube/config`; the k3s `kubectl` needs
   `KUBECONFIG` set to use it. Test instances use NodePorts 24000–24999 so they
   can't collide with the Docker instances' 22000–23000.
+- **Stage 0 spike, 2026-11-29: GO.** Results per item:
+  1. *Docker coexistence:* both Docker instances (9876, 6543) keep answering
+     with k3s running. k3s added `cni0`/`flannel.1` on 10.42.0.0/24; no clash
+     with the host's 172.16–172.30 and 192.168.x Docker networks. (iptables
+     not inspected: no sudo.)
+  2. *BuildKit + zot:* rootless BuildKit (`moby/buildkit:v0.35.1-rootless`,
+     host network, `--oci-worker-no-process-sandbox`) builds with network
+     access in `RUN`, pushes to zot on `127.0.0.1:5005`, and a pod pulls the
+     image through the `registries.yaml` mirror. `buildctl --addr
+     kube-pod://…` from the host works with only the kubeconfig. Building
+     `inner-container/` itself failed only because `archive.ubuntu.com` is
+     unreachable from this host right now (from the host and plain Docker
+     too; `security.ubuntu.com`, Debian and NodeSource are fine). That's
+     environmental.
+  3. *Attach in a PTY:* `kubectl attach -it` in a pseudo-terminal passes the
+     window size and input; killing the attach leaves the pod running;
+     reattaching at a new size works.
+  4. *Ownership:* `hostUsers: false` works (containerd 2.3.7, kernel 6.5): pod
+     root runs as host uid 3874553856+, and hostPath volumes are ID-mapped.
+     **In both modes, files a pod creates in `./data` are owned by host root**,
+     where today they're uid 1001 (`tasha`/poduser) with group `domainadmin`,
+     which is how Tim edits them from the host. Recorded under *Decisions
+     needed*.
+  5. *KVM:* the generic device plugin offers `loop.internal/kvm`. A normal pod
+     opens `/dev/kvm` and gets `KVM_GET_API_VERSION = 12`. **A user-namespaced
+     pod gets `EACCES`**: Ubuntu creates `/dev/kvm` as `root:kvm 0660` and the
+     kvm group doesn't map into the namespace. So pods that request KVM run
+     without a user namespace unless `/dev/kvm` is 0666. That takes a host
+     udev rule (Debian/Fedora/Arch ship 0666 by default), which needs sudo
+     and is optional.
+  6. *Compose parser:* `docker compose config --format json` (Compose v5.1.4)
+     works with `DOCKER_HOST` pointing at nothing and resolves
+     `${HOST_PORT}`, devices and volumes.
+  7. *Admission policy:* `k8s/instance/policy.yaml` denies privileged pods,
+     added capabilities, unconfined seccomp/AppArmor, hostPID/IPC,
+     hostNetwork outside the allowlist, a missing
+     `automountServiceAccountToken: false`, and hostPath outside the
+     instance roots (including prefix tricks like `data-evil`). Pods in other
+     namespaces are unaffected.
+  - **New design rule found in the spike:** an agent can put a symlink in its
+    repo (`evil -> /`), and a compose bind mount of it would become a hostPath
+    to the host's `/`. So Loop never puts an agent-controlled path in a
+    hostPath. Bind mounts become `subPath`s of the repo volume, which is
+    itself a fixed hostPath. Verified: the kubelet refuses a subPath symlink
+    that resolves outside the volume (`failed to prepare subPath`) and allows
+    one that stays inside.
+
+## Decisions needed (for Tim)
+
+- **Host-side ownership of files pods create in `./data`** (finding 4).
+  Options: (a) accept root-owned files: Loop works the same, but editing or
+  deleting agent-created files from the host needs sudo or Loop's shell tab;
+  (b) run sandbox and stack containers as uid 1001 instead of root: matches
+  today's host view, but agents lose root in the sandbox (no `apt-get` at
+  runtime; `.loop/sandbox.Dockerfile` still runs as root at build time);
+  (c) a default ACL on `./data` granting `domainadmin` rwX: no container
+  changes, but files created 0644 stay group read-only. **Built for now:
+  (a)**, which changes nothing in the containers and is reversible.
+- **Optional:** a udev rule making `/dev/kvm` 0666, so KVM pods can use user
+  namespaces too (finding 5).

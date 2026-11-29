@@ -1,0 +1,66 @@
+# zot: the local registry every Loop image (sandbox images, stack images, Loop
+# itself) is pushed to. Host network on 127.0.0.1:5005 so the same image name
+# works for BuildKit's push (also host network) and for k3s's containerd pull
+# (/etc/rancher/k3s/registries.yaml mirrors 127.0.0.1:5005 over plain HTTP).
+# Nothing off the host can reach it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zot-config
+  namespace: loop-infra
+data:
+  config.json: |
+    {
+      "distSpecVersion": "1.1.1",
+      "storage": {
+        "rootDirectory": "/var/lib/registry",
+        "dedupe": true,
+        "gc": true,
+        "gcDelay": "1h",
+        "gcInterval": "6h"
+      },
+      "http": { "address": "127.0.0.1", "port": "5005" },
+      "log": { "level": "warn" }
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: zot-storage
+  namespace: loop-infra
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zot
+  namespace: loop-infra
+  labels: { app: zot }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: zot }
+  template:
+    metadata:
+      labels: { app: zot }
+    spec:
+      hostNetwork: true
+      containers:
+        - name: zot
+          image: ghcr.io/project-zot/zot-linux-amd64:v2.1.23
+          args: ["serve", "/etc/zot/config.json"]
+          volumeMounts:
+            - { name: config, mountPath: /etc/zot }
+            - { name: storage, mountPath: /var/lib/registry }
+          readinessProbe:
+            httpGet: { host: 127.0.0.1, port: 5005, path: /v2/ }
+      volumes:
+        - name: config
+          configMap: { name: zot-config }
+        - name: storage
+          persistentVolumeClaim: { claimName: zot-storage }

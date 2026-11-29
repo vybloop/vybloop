@@ -1,0 +1,35 @@
+# Offers /dev/kvm to pods as the extended resource squat.ai/kvm, so sandboxes
+# and compose services get KVM without being privileged. KVM isn't an exclusive
+# device: 'count' just caps how many pods can hold it at once.
+# install.sh applies this only when /dev/kvm exists on the host.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kvm-device-plugin
+  namespace: loop-infra
+  labels: { app: kvm-device-plugin }
+spec:
+  selector:
+    matchLabels: { app: kvm-device-plugin }
+  template:
+    metadata:
+      labels: { app: kvm-device-plugin }
+    spec:
+      priorityClassName: system-node-critical
+      containers:
+        - name: plugin
+          image: ghcr.io/squat/generic-device-plugin@sha256:6fd8023741b24c0302a97153605ff77f4d55535a4b5a8b0c8502b208e8310525
+          args:
+            - --domain=loop.internal
+            - --device
+            - '{"name": "kvm", "groups": [{"count": 1000, "paths": [{"path": "/dev/kvm"}]}]}'
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - { name: device-plugins, mountPath: /var/lib/kubelet/device-plugins }
+            - { name: dev, mountPath: /dev }
+      volumes:
+        - name: device-plugins
+          hostPath: { path: /var/lib/kubelet/device-plugins }
+        - name: dev
+          hostPath: { path: /dev }
