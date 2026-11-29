@@ -90,6 +90,15 @@ then rerun ./install.sh.
 EOF
   exit 1
 fi
+# Loop and every pod run as root (or in a user namespace charged to root), so
+# they share root's inotify instances with everything else root runs on the
+# host. Ubuntu's default of 128 is often already used up, and Loop's file
+# watchers (and agents' dev servers) then fail with EMFILE.
+INOTIFY=$(cat /proc/sys/fs/inotify/max_user_instances)
+if [ "$INOTIFY" -lt 8192 ]; then
+  die "fs.inotify.max_user_instances is $INOTIFY; Loop needs more (pods share root's). Raise it with:
+    echo 'fs.inotify.max_user_instances = 8192' | sudo tee /etc/sysctl.d/90-loop.conf && sudo sysctl --system"
+fi
 NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 note "node $(kubectl get nodes -o jsonpath='{.items[0].metadata.name}') ($NODE_IP), $(kubectl version -o json | sed -n 's/.*"gitVersion": "\(v[^"]*\)".*/\1/p' | tail -1)"
 

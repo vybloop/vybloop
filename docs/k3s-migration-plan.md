@@ -553,3 +553,28 @@ Newest last. Written as the work happens.
   two instances' `portRange`s (both are 22000-23000 today), and the GPU
   manifest (`k8s/shared/nvidia.yaml`, which `install.sh` already applies when
   present) for Stage 6.
+
+## Stage 5 progress (2026-11-29)
+
+- **claudeproj migrated to k3s** (instance `claudeproj`, port 9876, root =
+  this checkout). Docker instance stopped with `docker compose stop` and its
+  volumes kept for rollback (`kubectl -n loop-claudeproj scale deploy loop
+  --replicas=0 && docker compose -p claudeproj start loop`).
+- State copied by a one-off local script (not committed; only this machine
+  had Docker instances): `claude_config` → `state/claudeconfig` (ownership
+  kept, sockets skipped, all 12,680 entries verified), and the four podman
+  volumes → `state/volumes/<project>/<vol>` with owners translated from
+  rootless podman's mapping (poduser → 0, subuid 100000+k → k+1).
+- The 6 stacks that were running under Docker were restarted under k8s and
+  serve on their old ports; migrated volume data was kept (not reseeded) and
+  is writable by the apps' own uids (e.g. chaser-game as node/1000).
+- **Found: root's inotify instances.** Loop and every pod count against
+  host root's `fs.inotify.max_user_instances` (user-namespaced pods too, since
+  ucounts are charged up to the creating uid). Ubuntu's default 128 was
+  already exhausted by the host's other services, so Loop died with `EMFILE`
+  on its first watcher. Fixed with `fs.inotify.max_user_instances = 8192` in
+  `/etc/sysctl.d/90-loop.conf`; `install.sh` now refuses to run below 8192 and
+  prints the command.
+- Next: tasha, after this instance has been used for a while. Its
+  `portRange` must be moved off 22000-23000 first (install.sh's overlap check
+  will insist), which reassigns its projects' ports.

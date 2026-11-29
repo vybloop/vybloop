@@ -10,3 +10,5 @@ frontend/dist/
 /bin/
 # Test instances of the k8s runtime
 /.k3s-test/
+# Per-instance state of the k8s runtime
+/state/

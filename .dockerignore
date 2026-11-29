@@ -10,3 +10,5 @@ tasha/
 .k3s-test/
 node_modules/
 /bin/
+# Per-instance state of the k8s runtime (claudeconfig, agent CLIs, app volumes)
+state/
