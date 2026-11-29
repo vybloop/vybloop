@@ -1,9 +1,9 @@
-// The container runtime behind sandboxes and app stacks, chosen at startup by
-// LOOP_RUNTIME: `podman` (default; rootless podman inside Loop's container) or
-// `k8s` (pods in the instance's namespace on k3s).
+// The container runtime behind sandboxes and app stacks: pods in the
+// instance's namespace on k3s (runtime/k8s/). The rest of the backend uses only
+// this interface, never kubectl directly.
 //
-// Every runtime implements the same interface. Ids are project ids (workstreams
-// included); repoPath is `/data/<id>/git`; buf is a log-manager LogBuffer.
+// Ids are project ids (workstreams included); repoPath is `/data/<id>/git`;
+// buf is a log-manager LogBuffer.
 //
 // Sandboxes (agent/shell terminals)
 //   capabilities() -> { kvm, gpu, userns }
@@ -26,8 +26,7 @@
 //   pruneStorage({ repoPaths, isLiveProject })
 // Agent CLIs
 //   agentVersions() -> { id, claude, codex, node } | null; installAgents() -> versions
-const kind = process.env.LOOP_RUNTIME || 'podman';
-if (!['podman', 'k8s'].includes(kind)) throw new Error(`Unknown LOOP_RUNTIME "${kind}" (expected podman or k8s)`);
+import k8s from './k8s/index.js';
 
-export const runtime = (await import(`./${kind}/index.js`)).default;
+export const runtime = k8s;
 await runtime.init?.();

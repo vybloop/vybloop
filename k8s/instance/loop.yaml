@@ -23,7 +23,7 @@ spec:
       serviceAccountName: loop
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
-      # The pause process is PID 1 and reaps orphans (catatonit in the Docker image).
+      # The pause process is PID 1 and reaps orphans.
       shareProcessNamespace: true
       terminationGracePeriodSeconds: 10
       containers:
@@ -33,7 +33,6 @@ spec:
             - secretRef: { name: loop-env, optional: true }
           env:
             - { name: PORT, value: "__PORT__" }
-            - { name: LOOP_RUNTIME, value: k8s }
             - { name: LOOP_INSTANCE, value: __INSTANCE__ }
             - { name: LOOP_WORK_NAMESPACE, value: loop-__INSTANCE__-work }
             - { name: LOOP_HOST_DATA_ROOT, value: __DATA_ROOT__ }

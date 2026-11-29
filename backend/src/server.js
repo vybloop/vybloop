@@ -354,15 +354,13 @@ app.get('/api/projects/:id/ports', async (req, res) => {
   }
 });
 
-// The stack as the k8s runtime runs it — or would, when this instance still runs
-// on podman: { ok: true, pod, builds, warnings } or { ok: false, error }. The
-// capabilities are assumed (KVM, GPU, user namespaces) under podman, so the check
-// is about the compose file, not this host.
+// The stack as the runtime runs it: { ok: true, pod, builds, warnings } or
+// { ok: false, error }.
 app.get('/api/projects/:id/stack-manifest', async (req, res) => {
   const project = await getProject(req.params.id);
   if (!project) return res.status(404).json({ error: 'not found' });
   if (!project.hasCompose) return res.status(400).json({ error: 'no compose file found' });
-  const caps = runtime.name === 'k8s' ? runtime.capabilities() : { kvm: true, gpu: true, gpuCount: 1, userns: true };
+  const caps = runtime.capabilities();
   try {
     const plan = await stackPlan(req.params.id, `/data/${req.params.id}/git`, caps);
     res.json({ ok: true, ...plan });
@@ -987,9 +985,9 @@ app.post('/api/sandbox/update-agents', async (req, res) => {
 });
 
 // ── Volumes ──────────────────────────────────────────────────────────────────
-// Podman volumes created by project compose stacks, so the UI can wipe one back
-// to a clean slate. Compose recreates a missing named volume (empty) on the
-// next `up`, so "delete" doubles as "reset".
+// Named volumes of project compose stacks, so the UI can wipe one back to a
+// clean slate. A missing named volume is recreated (and reseeded from the
+// image) on the next Run, so "delete" doubles as "reset".
 
 const VOLUME_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 
@@ -1054,10 +1052,10 @@ wss.on('connection', async (ws, req, projectId, sessionType) => {
 
   const repoPath = `/data/${projectId}/git`;
 
-  // The agent/shell container bind-mounts repoPath into /project. If the repo
-  // dir doesn't exist (e.g. the clone failed or hasn't finished), podman fails
-  // with a cryptic "statfs <path>: no such file or directory" that only shows
-  // up in the terminal stream. Catch it here so we log it and tell the user.
+  // The agent/shell sandbox mounts repoPath at /project. If the repo dir
+  // doesn't exist (e.g. the clone failed or hasn't finished), the pod would sit
+  // in ContainerCreating with a mount error the user never sees. Catch it here
+  // so we log it and tell the user.
   if ((sessionType === 'agent' || sessionType === 'shell') && !existsSync(repoPath)) {
     console.error(`[ws] ${projectId}/${sessionType}: repo path ${repoPath} does not exist (clone failed or incomplete); refusing to start session`);
     ws.send(Buffer.from(`\r\n\x1b[31mProject repository is not available at ${repoPath}.\r\nThe clone may have failed or is still in progress — check the server logs.\x1b[0m\r\n`));
@@ -1148,9 +1146,7 @@ pruneStorage();
 setInterval(pruneStorage, 24 * 60 * 60 * 1000).unref();
 
 const PORT = process.env.PORT || 9876;
-// In the container, app-entrypoint.sh has already checked the port (via
-// init-server.js), but something could grab it during the handover, and running
-// the server directly skips that check.
+// Loop's pod is host-networked, so the port can already be taken on the host.
 server.on('error', err => {
   if (err.code !== 'EADDRINUSE') throw err;
   console.error(`[loop] ERROR: port ${PORT} is already in use. Loop binds it on the host (host networking); ` +
@@ -1159,7 +1155,6 @@ server.on('error', err => {
 });
 server.listen(PORT, () => {
   console.log(`Loop server running on port ${PORT}`);
-  // Under k8s, stacks keep running while Loop restarts; pick their state back up.
-  // (Left off under podman, where it was disabled before the runtime split.)
-  if (runtime.name === 'k8s') restoreComposeStates().catch(console.error);
+  // Stacks keep running while Loop restarts; pick their state back up.
+  restoreComposeStates().catch(console.error);
 });

@@ -1,7 +1,6 @@
 // App stacks under k8s: the compose file, translated (compose.js) into images
-// built on the cluster's BuildKit and one Pod per stack. The same contract as
-// the podman driver's `compose up --build -d` / `down` / `logs -f`, so the Run,
-// Stop, Restart and Logs code in server.js doesn't know which one it drives.
+// built on the cluster's BuildKit and one Pod per stack, behind the runtime
+// interface (runtime/index.js) that server.js's Run, Stop, Restart and Logs use.
 import { spawn } from 'child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -105,7 +104,7 @@ function containerState(s) {
   return 'unknown';
 }
 
-// One line per container, like the podman driver's `ps` summary; restarts and
+// One line per container; restarts and
 // the last exit code show crash loops a restart policy would otherwise hide.
 export async function logStackState(id, buf) {
   try {
@@ -234,7 +233,7 @@ function isListening(port, timeoutMs = 1000) {
 
 // Published ports once the pod runs. A host-network stack publishes nothing; it
 // counts as published when something listens on HOST_PORT (Loop shares the
-// host's network, as under podman).
+// host's network).
 export async function stackPorts(id) {
   const p = await pod(id);
   if (!p || p.status?.phase !== 'Running') return [];

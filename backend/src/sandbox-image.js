@@ -22,8 +22,8 @@
 //
 // This module is runtime-neutral. The runtime supplies an image backend:
 //   { baseImage, imageRepo, baseImageId(), imageExists(tag) }
-// baseImage/imageRepo name the images (e.g. `claude-inner` and `loop-sandbox`
-// under podman), baseImageId() identifies the base image's current contents for
+// baseImage/imageRepo name the images (the instance's `claude-inner` and
+// `loop-sandbox` in the registry), baseImageId() identifies the base image's current contents for
 // the content hash, and imageExists(tag) says whether a build can be skipped.
 import { createHash } from 'crypto';
 import {

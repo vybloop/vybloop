@@ -215,10 +215,9 @@ export class DirectSession {
 
   async destroy() {
     this.alive = false;
-    // node-pty's kill() defaults to SIGHUP, which `podman run` ignores — the
-    // session looked destroyed while its agent container kept running (and kept
-    // holding the old claude-inner image alive). SIGTERM makes podman stop the
-    // container; SIGKILL is the backstop if it doesn't exit.
+    // SIGTERM, then SIGKILL as the backstop if the session command ignores it
+    // (node-pty's default, SIGHUP, is ignored by some commands).
+    // The sandbox pod outlives this; runtime.destroySessions() removes it.
     const proc = this._pty;
     if (proc) {
       try { proc.kill('SIGTERM'); } catch {}

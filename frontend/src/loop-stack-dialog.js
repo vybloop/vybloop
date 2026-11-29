@@ -4,8 +4,7 @@ import { iconClose, iconRefresh } from './icons.js';
 // "Stack manifest" dialog, opened from the top-bar menu on a project with a
 // compose file. Shows how the k8s runtime runs the stack — the images it builds
 // and the Pod it creates — or why it can't (GET /api/projects/:id/stack-manifest),
-// and holds the per-project opt-in for `network_mode: host`. Works under the
-// podman runtime too, as a "will this run on k3s?" check.
+// and holds the per-project opt-in for `network_mode: host`.
 class LoopStackDialog extends LitElement {
   static properties = {
     project: { attribute: false },

@@ -1,6 +1,5 @@
 // A project's compose file as the k8s runtime would run it: parse, then
-// translate. Shared by stack start-up and the "Show generated manifest" view,
-// which also works under the podman runtime as a "will this run on k3s?" check.
+// translate. Shared by stack start-up and the "Stack manifest" view.
 import { composeEnv, getHostNetwork } from '../../data.js';
 import { composeModel } from './compose-config.js';
 import { translateStack } from './compose.js';

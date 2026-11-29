@@ -1,6 +1,6 @@
 // Agent/shell sandboxes under k8s: each session is a Pod (tty + stdin) in the
 // instance's work namespace, and the session's PTY runs `kubectl attach` to it.
-// Unlike `podman run`, the pod doesn't die with the PTY: it survives browser
+// The pod doesn't die with the PTY: it survives browser
 // disconnects and Loop restarts, and the next connection reattaches. It ends
 // when its main process exits (the user exits the shell) or when Loop deletes it
 // (destroySessions: restart, CLI switch, project deletion).
@@ -62,7 +62,7 @@ export function sessionPod({ projectId, type, spec, image }) {
       automountServiceAccountToken: false,
       enableServiceLinks: false,
       terminationGracePeriodSeconds: 5,
-      // The pause process is PID 1 and reaps orphans (podman's --init).
+      // The pause process is PID 1 and reaps orphans.
       shareProcessNamespace: true,
       ...(userns ? { hostUsers: false } : {}),
       ...(caps.gpu ? { runtimeClassName: 'nvidia' } : {}),

@@ -48,7 +48,7 @@ function commonEnv(projectId) {
 }
 
 // What runs in each sandbox session, independent of the runtime that runs it
-// (runtime/*/sessions.js turn this into a `podman run` or a pod):
+// (runtime/k8s/sessions.js turns this into a pod):
 //   argv     the command, run in /project with the repo mounted there
 //   env      variables set to fixed values
 //   passEnv  variables passed through from the backend's own environment

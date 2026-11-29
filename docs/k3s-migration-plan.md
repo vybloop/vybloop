@@ -590,3 +590,14 @@ Newest last. Written as the work happens.
 - Both Docker instances are stopped, not removed; their volumes remain.
 - Remaining for Stage 5: remove the nested-podman path once both have been used
   for a while.
+- **Nested-podman path removed** (Stage 5 exit). Gone: `podman/`, `podman-web/`
+  (a prototype built on podman-base), the root `Dockerfile` and
+  `docker-compose.yml`, `app-entrypoint.sh`, `start.sh`, `build.sh`,
+  `init-server.js`, `runtime/podman/` and its tests. The runtime selector is
+  k8s-only (no `LOOP_RUNTIME`), `safe.directory=*` is unconditional, the
+  post-clone `chown -R` (for podman's uid mapping) is gone, and README /
+  CLAUDE.md describe the k3s setup only. Both instances run the result.
+  Rolling it out found that `install.sh` deployed `loop@` (an empty digest)
+  when the image build failed; builds now fail the script instead.
+- The old Docker containers and volumes (`claudeproj_*`, `tasha_*_tasha`) are
+  still there; removing them is the last cleanup.

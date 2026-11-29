@@ -441,22 +441,14 @@ export function cloneRepo(id, repoUrl) {
 
   proc.on('close', (code) => {
     if (code === 0) {
-      // Files must be owned by whoever runs podman so the inner container's root maps correctly
-      const owner = `${process.getuid()}:${process.getgid()}`;
-      execFile('chown', ['-R', owner, dataDir], (err) => {
-        if (err) {
-          fail(`chown failed: ${err.message}`);
-          return;
-        }
-        console.log(`[clone] ${id}: done`);
-        projectStatus[id] = 'idle';
-        delete projectErrors[id];
-        const project = projects.find(p => p.id === id);
-        if (project) {
-          project.lastActivity = new Date().toISOString();
-          persist();
-        }
-      });
+      console.log(`[clone] ${id}: done`);
+      projectStatus[id] = 'idle';
+      delete projectErrors[id];
+      const project = projects.find(p => p.id === id);
+      if (project) {
+        project.lastActivity = new Date().toISOString();
+        persist();
+      }
     } else {
       // Surface the tail of git's stderr — it carries the actionable reason
       // (auth failure, repo not found, etc.) — while keeping the message short.
@@ -534,21 +526,15 @@ export function getHostPort(id) {
   return port;
 }
 
-// Environment for any `podman compose` invocation on a project. Project compose
-// files publish on `${HOST_PORT}`, and compose interpolates the file on
-// `down`/`ps`/`logs` too, so every invocation must see the same value as the
-// `up` that started the stack.
+// Environment for interpreting a project's compose file: it publishes on
+// `${HOST_PORT}`, the port Loop assigned.
 export function composeEnv(id) {
-  // podman-compose is Python: on a pipe its own messages are block-buffered and
-  // only surface in the Logs tab when the command exits, so force it unbuffered.
-  return { ...process.env, PYTHONUNBUFFERED: '1', HOST_PORT: String(getHostPort(id) ?? '') };
+  return { ...process.env, HOST_PORT: String(getHostPort(id) ?? '') };
 }
 
 // Initialize a fresh project (no repo to clone): create the git directory,
-// write the template's CLAUDE.md, run `git init`, and fix ownership so the
-// inner container's root maps correctly.
+// write the template's CLAUDE.md and run `git init`.
 export function initProject(id, template) {
-  const dataDir = `/data/${id}`;
   const destDir = gitDir(id);
   mkdirSync(destDir, { recursive: true });
 
@@ -561,10 +547,7 @@ export function initProject(id, template) {
     if (err) {
       console.log(`[git] init failed for ${id}: ${err.message}`);
       projectStatus[id] = 'error';
-      return;
     }
-    const owner = `${process.getuid()}:${process.getgid()}`;
-    execFile('chown', ['-R', owner, dataDir], () => {});
   });
 }
 
@@ -752,22 +735,14 @@ function setupWorkstreamRepo(id, parentGit, repoUrl, baseBranch, slug) {
       return;
     }
 
-    // Files must be owned by whoever runs podman so the inner container's root maps correctly
-    const owner = `${process.getuid()}:${process.getgid()}`;
-    execFile('chown', ['-R', owner, dataDir], (err) => {
-      if (err) {
-        fail(`chown failed: ${err.message}`);
-        return;
-      }
-      console.log(`[workstream] ${id}: ready on branch ${slug}`);
-      projectStatus[id] = 'idle';
-      delete projectErrors[id];
-      const p = projects.find(p => p.id === id);
-      if (p) {
-        p.lastActivity = new Date().toISOString();
-        persist();
-      }
-    });
+    console.log(`[workstream] ${id}: ready on branch ${slug}`);
+    projectStatus[id] = 'idle';
+    delete projectErrors[id];
+    const p = projects.find(p => p.id === id);
+    if (p) {
+      p.lastActivity = new Date().toISOString();
+      persist();
+    }
   })();
 }
 

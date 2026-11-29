@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { iconClose, iconRefresh, iconTrash } from './icons.js';
 
-// "Volumes" dialog, opened from the top-bar menu. Lists the podman volumes
+// "Volumes" dialog, opened from the top-bar menu. Lists the named volumes
 // created by project compose stacks, grouped by project, and deletes them.
 // Compose recreates a missing volume empty on the next Run, so deleting is how
 // you reset a project's data to a clean slate.

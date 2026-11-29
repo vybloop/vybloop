@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# Loop for the k8s runtime (LOOP_RUNTIME=k8s). Built by install.sh / dev.sh
-# with the cluster's BuildKit, with the repo root as the context. Unlike the
-# podman image there's no container runtime in here: sandboxes and stacks are
-# pods, created with kubectl through Loop's ServiceAccount.
+# Loop's image. Built by install.sh / dev.sh with the cluster's BuildKit, with
+# the repo root as the context. There's no container runtime in here:
+# sandboxes and stacks are pods, created with kubectl through Loop's
+# ServiceAccount.
 
 # Standalone docker-compose, used only as the compose parser (`config`).
 FROM scratch AS compose-amd64
@@ -50,8 +50,7 @@ COPY backend/tmux.conf ./
 COPY --from=frontend-builder /build/dist ./public
 COPY inner-container/ ./inner-container/
 
-ENV LOOP_RUNTIME=k8s \
-    GIT_CONFIG_GLOBAL=/claudeconfig/gitconfig \
+ENV GIT_CONFIG_GLOBAL=/claudeconfig/gitconfig \
     HOME=/root
 EXPOSE 9876
 CMD ["node", "src/server.js"]

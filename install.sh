@@ -130,9 +130,11 @@ build() { # name context dockerfile-dir dockerfile [extra buildctl args...] → 
   local meta; meta=$(mktemp)
   "$BUILDCTL" --addr "kube-pod://$BUILDKIT_POD?namespace=loop-infra" build \
     --frontend dockerfile.v0 --local context="$context" --local dockerfile="$dfdir" --opt filename="$dockerfile" \
-    --output "type=image,name=$name,push=true" --metadata-file "$meta" "$@" >&2
-  printf '%s@%s\n' "${name%:*}" "$(sed -n 's/.*"containerimage.digest": *"\([^"]*\)".*/\1/p' "$meta")"
+    --output "type=image,name=$name,push=true" --metadata-file "$meta" "$@" >&2 || { rm -f "$meta"; die "building $name failed"; }
+  local digest; digest=$(sed -n 's/.*"containerimage.digest": *"\([^"]*\)".*/\1/p' "$meta")
   rm -f "$meta"
+  [ -n "$digest" ] || die "building $name produced no image digest"
+  printf '%s@%s\n' "${name%:*}" "$digest"
 }
 
 # ── Instance ─────────────────────────────────────────────────────────────────
@@ -198,7 +200,7 @@ if [ "$ONLY_LOOP" = 0 ]; then
       tmp=$(mktemp -d)
       printf 'FROM ubuntu:24.04\nRUN sed -i "s|http://archive.ubuntu.com/ubuntu|%s|g; s|http://security.ubuntu.com/ubuntu|%s|g" /etc/apt/sources.list.d/ubuntu.sources\n' \
         "$LOOP_APT_MIRROR" "$LOOP_APT_MIRROR" > "$tmp/Dockerfile"
-      MIRRORED=$(build "$PREFIX/ubuntu-mirrored:24.04" "$tmp" "$tmp" Dockerfile)
+      MIRRORED=$(build "$PREFIX/ubuntu-mirrored:24.04" "$tmp" "$tmp" Dockerfile) || exit 1
       rm -rf "$tmp"
       extra=(--opt "context:ubuntu:24.04=docker-image://$MIRRORED")
       note "using apt mirror $LOOP_APT_MIRROR"
@@ -215,7 +217,7 @@ else
 fi
 
 step "Loop image"
-LOOP_IMAGE=$(build "$PREFIX/loop:latest" "$REPO" "$REPO/k8s" loop.Dockerfile)
+LOOP_IMAGE=$(build "$PREFIX/loop:latest" "$REPO" "$REPO/k8s" loop.Dockerfile) || exit 1
 note "$LOOP_IMAGE"
 
 step "Rolling out Loop"

@@ -6,25 +6,34 @@ A vibe coding IDE: sandboxed Claude Code (or Codex) agents per project, plus a w
 
 ## Quick start
 
+VybLoop runs on a single-node [k3s](https://k3s.io) on the host (Linux).
+
 ```sh
 cp .env.example .env    # optional: fill in what you need (see below)
-docker compose up --build -d
+./install.sh
 ```
 
-Open http://localhost:9876 (set `PORT` in `.env` to change it). Compose builds everything needed.
+Open http://localhost:9876 (set `PORT` in `.env`, or pass `--port`, to change it).
 
-The first start takes a few minutes while the agent sandbox image builds and the agent CLIs install.
+If k3s isn't installed yet, `install.sh` prints the commands to install it (they need sudo, once) and stops; rerun it afterwards. It also needs root's inotify limit raised, because Loop and every sandbox share it (it prints that command too):
+
+```sh
+echo 'fs.inotify.max_user_instances = 8192' | sudo tee /etc/sysctl.d/90-loop.conf && sudo sysctl --system
+```
+
+The first install takes a few minutes while the sandbox base image builds and the agent CLIs install. `install.sh` is idempotent: rerun it to update. Project data lives in `./data` and the rest of the instance's state (agent config and logins, agent CLIs, app volumes) in `./state`.
+
+- **Working on Loop itself:** `./dev.sh` rebuilds and rolls out just Loop's image (~20 s).
+- **Several instances on one host:** `./install.sh --instance NAME --root DIR --port PORT`, each with its own `data/` and `state/` under `DIR` and a `portRange` that doesn't overlap another instance's.
+- **Removing an instance:** `./uninstall.sh --instance NAME [--purge-root DIR]`.
 
 **GitHub credentials:** If you want to push to github or access private repos, you'll need to set up [GitHub authentication](#github-authentication).
 
-## Why privileged and host networking?
+## How projects are isolated
 
-Each project's agent, shell and `docker-compose.yml` stack runs in **rootless Podman nested inside the VybLoop container**. Neither setting is there for convenience:
+Each project's agent and shell run in their own **sandbox pod**, and its `docker-compose.yml` stack runs as one pod too, in the instance's work namespace. An admission policy keeps those pods unprivileged: no privileged mode or added capabilities, no host namespaces (host networking only for projects you opt in), and host directories only from the instance's data and state. A network policy lets them reach the internet, the host and each other, but not the rest of your LAN. KVM (and NVIDIA GPUs, where set up) are passed through as device resources.
 
-- **`privileged: true`.** Rootless Podman has to create user namespaces and mount `/proc` inside them. Docker's default masked paths and restricted mount syscalls block that, even with `SYS_ADMIN` and seccomp/AppArmor unconfined. Privileged mode is what makes nested containers work. It also exposes the host's `/dev/kvm`, so sandboxes get hardware virtualization when the host has it.
-- **`network_mode: host`.** Projects publish their apps on host ports that VybLoop hands out (`portRange` in settings, `22000-23000` by default, passed to each project as `${HOST_PORT}`). Those ports are opened by Podman *inside* the VybLoop container. With host networking they are reachable on the host at once. Without it, every port in the range would have to be mapped in `docker-compose.yml` in advance. Note that Docker does not check whether `PORT` is free under host networking, so VybLoop checks at startup and exits with a message if the port is taken.
-
-Because of this, **treat VybLoop like root on the host**, and do not expose it to untrusted networks. It has no built-in authentication.
+Loop itself is the trusted part: it runs as root on the host network and creates those pods, and every agent can do anything its sandbox can, including pushing with your GitHub credentials. **Do not expose VybLoop to untrusted networks.** It has no built-in authentication.
 
 ## GitHub authentication
 
@@ -55,7 +64,7 @@ In short: **use a PAT** if you work only in your own account, especially if you 
 ### GitHub App setup
 
 1. On GitHub: **Settings** → **Developer settings** → **GitHub Apps** → **New GitHub App**. Repository permissions: **Contents: Read and write**, plus **Administration: Read and write** to create repos in orgs.
-2. Generate a private key and save it in the repo root as `vybloop.private-key.pem`. It is git-ignored and mounted read-only into the container.
+2. Generate a private key and save it in the repo root (the instance's `--root`) as `vybloop.private-key.pem`. It is git-ignored; `install.sh` stores it as a Kubernetes secret mounted read-only into Loop.
 3. In `.env`, set `GITHUB_APP_ID` to the App ID and `GITHUB_APP_SLUG` to the App's URL name.
 4. Install the App on each user or org whose repos VybLoop should reach. The settings screen links to the install page and lists the current installations.
 

@@ -1,6 +1,6 @@
 // The agent CLIs (Claude Code, Codex) and the Node they run on live on shared
-// storage, not in the `claude-inner` image: a podman volume, or a directory under
-// the instance's state root on k8s. Every agent/shell sandbox mounts it read-only
+// storage, not in the `claude-inner` image: a directory under the instance's
+// state root. Every agent/shell sandbox mounts it read-only
 // at /opt/loop, and the image symlinks /usr/local/bin/{claude,codex} into
 // /opt/loop/bin.
 //
