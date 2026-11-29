@@ -178,7 +178,7 @@ if [ "$ONLY_LOOP" = 0 ]; then
     v=$(env_value "$k" || true); [ -n "$v" ] && agent_env+=(--from-literal="$k=$v")
   done
   kubectl -n "$WORK_NS" create secret generic loop-agent-env "${agent_env[@]}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  PEM=$(ls "$REPO"/*.pem 2>/dev/null | head -1 || true)
+  PEM=$(ls "$ROOT"/*.pem 2>/dev/null | head -1 || true)   # the instance's own key, never another's
   if [ -n "$PEM" ]; then
     kubectl -n "loop-$INSTANCE" create secret generic loop-github-app --from-file=pem="$PEM" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   fi

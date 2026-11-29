@@ -578,3 +578,15 @@ Newest last. Written as the work happens.
 - Next: tasha, after this instance has been used for a while. Its
   `portRange` must be moved off 22000-23000 first (install.sh's overlap check
   will insist), which reassigns its projects' ports.
+- **tasha migrated** (instance `tasha`, port 6543, root `tasha/`). Its
+  `portRange` moved to 23001-24000 and its five project ports were renumbered
+  23001-23005 while it was stopped: Loop keeps a project's persisted port when
+  the range changes, so changing the range alone would have left them on
+  22000-22004, clashing with claudeproj's projects (two hostPorts on one node:
+  the second stack pod would stay Pending). Its five podman volumes came across,
+  including Postgres data (owner 999, recovered cleanly after the unclean stop).
+  `install.sh` now takes the GitHub App key from the instance's own root only,
+  so tasha doesn't get claudeproj's.
+- Both Docker instances are stopped, not removed; their volumes remain.
+- Remaining for Stage 5: remove the nested-podman path once both have been used
+  for a while.
