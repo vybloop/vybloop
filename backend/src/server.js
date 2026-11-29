@@ -9,6 +9,8 @@ import { TerminalSession, DirectSession } from './terminal-session.js';
 import { sessionSpec, installCodexConfig } from './agent-cli.js';
 import { agentsReady, ensureAgents, updateAgents } from './agent-toolchain.js';
 import { runtime } from './runtime/index.js';
+import { stackPlan } from './runtime/k8s/stack-plan.js';
+import { isTranslateError } from './runtime/k8s/compose.js';
 import {
   readSandboxConfig, writeSandboxConfig, readSandboxFragment, removeSandboxFragment,
 } from './sandbox-image.js';
@@ -60,6 +62,7 @@ import {
   getProjectLabel,
   getHostPort,
   setProjectAgentCli,
+  setHostNetwork,
   AGENT_CLIS,
 } from './data.js';
 import { listTemplates } from './templates.js';
@@ -349,6 +352,32 @@ app.get('/api/projects/:id/ports', async (req, res) => {
   } catch {
     res.json([]);
   }
+});
+
+// The stack as the k8s runtime runs it — or would, when this instance still runs
+// on podman: { ok: true, pod, builds, warnings } or { ok: false, error }. The
+// capabilities are assumed (KVM, GPU, user namespaces) under podman, so the check
+// is about the compose file, not this host.
+app.get('/api/projects/:id/stack-manifest', async (req, res) => {
+  const project = await getProject(req.params.id);
+  if (!project) return res.status(404).json({ error: 'not found' });
+  if (!project.hasCompose) return res.status(400).json({ error: 'no compose file found' });
+  const caps = runtime.name === 'k8s' ? runtime.capabilities() : { kvm: true, gpu: true, gpuCount: 1, userns: true };
+  try {
+    const plan = await stackPlan(req.params.id, `/data/${req.params.id}/git`, caps);
+    res.json({ ok: true, ...plan });
+  } catch (err) {
+    if (isTranslateError(err) || err.status === 422) return res.json({ ok: false, error: err.message });
+    sendError(res, err);
+  }
+});
+
+// Allow (or stop allowing) `network_mode: host` in this project's stack under
+// the k8s runtime. Body: { enabled }. Takes effect on the next Run.
+app.post('/api/projects/:id/host-network', (req, res) => {
+  const enabled = setHostNetwork(req.params.id, req.body?.enabled === true);
+  if (enabled === null) return res.status(404).json({ error: 'not found' });
+  res.json({ hostNetwork: enabled });
 });
 
 app.get('/api/projects/:id/remote-status', async (req, res) => {

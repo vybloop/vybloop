@@ -1,0 +1,199 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { translateStack, fillImages, stackPodName, KVM_RESOURCE, GPU_RESOURCE } from '../src/runtime/k8s/compose.js';
+
+// Synthetic models in the shape `docker compose config --format json` emits
+// (normalized: absolute paths, long-form ports and volumes, null command).
+const REPO = '/data/demo/git';
+const ctx = (over = {}) => ({
+  projectId: 'demo',
+  instance: 'test',
+  repoPath: REPO,
+  hostRepoPath: '/srv/loop/data/demo/git',
+  volumeRoot: '/srv/loop/state/volumes/demo',
+  registry: '127.0.0.1:5005/loop/test',
+  caps: { kvm: true, gpu: false, userns: true },
+  hostNetwork: false,
+  ...over,
+});
+const svc = (over = {}) => ({
+  build: { context: REPO, dockerfile: 'Dockerfile' },
+  command: null,
+  entrypoint: null,
+  networks: { default: null },
+  ...over,
+});
+const model = (services, extra = {}) => ({ name: 'demo', networks: { default: { name: 'demo_default' } }, services, ...extra });
+const port = (published, target) => ({ mode: 'ingress', target, published: String(published), protocol: 'tcp' });
+
+test('a single built service publishing HOST_PORT', () => {
+  const plan = translateStack(model({ web: svc({ ports: [port(24001, 8080)], restart: 'unless-stopped' }) }), ctx());
+  assert.deepEqual(plan.builds, [{
+    service: 'web', ref: '127.0.0.1:5005/loop/test/stacks/demo/web', context: '', dockerfile: 'Dockerfile',
+    args: {}, target: null, contexts: {},
+  }]);
+  const { spec, metadata } = plan.pod;
+  assert.equal(metadata.name, 'stack-demo');
+  assert.deepEqual(metadata.labels, { 'loop.instance': 'test', 'loop.project': 'demo', 'loop.kind': 'stack' });
+  assert.equal(spec.restartPolicy, 'Always');
+  assert.equal(spec.automountServiceAccountToken, false);
+  assert.equal(spec.hostUsers, false);
+  assert.deepEqual(spec.containers, [{
+    name: 'web', image: 'build:web', ports: [{ containerPort: 8080, hostPort: 24001, protocol: 'TCP' }],
+  }]);
+  assert.deepEqual(spec.hostAliases, [{ ip: '127.0.0.1', hostnames: ['web'] }]);
+  const filled = fillImages(plan.pod, { web: '127.0.0.1:5005/loop/test/stacks/demo/web@sha256:abc' });
+  assert.equal(filled.spec.containers[0].image, '127.0.0.1:5005/loop/test/stacks/demo/web@sha256:abc');
+  assert.equal(plan.pod.spec.containers[0].image, 'build:web', 'fillImages does not mutate the plan');
+});
+
+test('legacy fixed host ports still publish', () => {
+  const plan = translateStack(model({ game: svc({ ports: [port(9881, 9881)] }) }), ctx());
+  assert.deepEqual(plan.pod.spec.containers[0].ports, [{ containerPort: 9881, hostPort: 9881, protocol: 'TCP' }]);
+  assert.equal(plan.pod.spec.restartPolicy, 'Never');
+});
+
+test('bind mounts become subPaths of the repo volume', () => {
+  const plan = translateStack(model({
+    web: svc({
+      volumes: [
+        { type: 'bind', source: `${REPO}/client`, target: '/app/client', read_only: true, bind: {} },
+        { type: 'bind', source: REPO, target: '/src', bind: {} },
+      ],
+    }),
+  }), ctx());
+  assert.deepEqual(plan.pod.spec.containers[0].volumeMounts, [
+    { name: 'repo', mountPath: '/app/client', subPath: 'client', readOnly: true },
+    { name: 'repo', mountPath: '/src' },
+  ]);
+  assert.deepEqual(plan.pod.spec.volumes, [{ name: 'repo', hostPath: { path: '/srv/loop/data/demo/git', type: 'Directory' } }]);
+});
+
+test('bind mounts and build contexts outside the repo are refused', () => {
+  assert.throws(() => translateStack(model({
+    web: svc({ volumes: [{ type: 'bind', source: '/etc', target: '/x', bind: {} }] }),
+  }), ctx()), /bind mount "\/etc" is outside the repository/);
+  assert.throws(() => translateStack(model({
+    web: svc({ volumes: [{ type: 'bind', source: '/data/demo/git-evil', target: '/x', bind: {} }] }),
+  }), ctx()), /outside the repository/);
+  assert.throws(() => translateStack(model({ web: svc({ build: { context: '/data/other/git' } }) }), ctx()),
+    /build context "\/data\/other\/git" is outside the repository/);
+});
+
+test('named volumes are per-project host directories, seeded from the image', () => {
+  const plan = translateStack(model({
+    os: svc({ volumes: [{ type: 'volume', source: 'disk', target: '/data', volume: {} }] }),
+  }, { volumes: { disk: { name: 'demo_disk' } } }), ctx());
+  const { spec } = plan.pod;
+  assert.deepEqual(spec.containers[0].volumeMounts, [{ name: 'vol-disk', mountPath: '/data' }]);
+  assert.deepEqual(spec.volumes.find(v => v.name === 'vol-disk'),
+    { name: 'vol-disk', hostPath: { path: '/srv/loop/state/volumes/demo/disk', type: 'DirectoryOrCreate' } });
+  assert.deepEqual(spec.volumes.find(v => v.name === 'img-os'),
+    { name: 'img-os', image: { reference: 'build:os', pullPolicy: 'IfNotPresent' } });
+  assert.equal(spec.initContainers.length, 1);
+  assert.equal(spec.initContainers[0].command.at(-1), '/data');
+  assert.deepEqual(plan.volumes, ['/srv/loop/state/volumes/demo/disk']);
+  const filled = fillImages(plan.pod, { os: 'reg/os@sha256:1' });
+  assert.equal(filled.spec.volumes.find(v => v.name === 'img-os').image.reference, 'reg/os@sha256:1');
+});
+
+test('nocopy volumes are not seeded; external and anonymous volumes are refused', () => {
+  const plan = translateStack(model({
+    os: svc({ volumes: [{ type: 'volume', source: 'disk', target: '/data', volume: { nocopy: true } }] }),
+  }), ctx());
+  assert.equal(plan.pod.spec.initContainers, undefined);
+  assert.throws(() => translateStack(model({ os: svc() }, { volumes: { disk: { external: true } } }), ctx()), /external volumes/);
+  assert.throws(() => translateStack(model({
+    os: svc({ volumes: [{ type: 'volume', target: '/data', volume: {} }] }),
+  }), ctx()), /anonymous volumes/);
+});
+
+test('KVM devices request the device-plugin resource and skip the user namespace', () => {
+  const plan = translateStack(model({
+    os: svc({ devices: [{ source: '/dev/kvm', target: '/dev/kvm', permissions: 'rwm' }], init: true }),
+  }), ctx());
+  const { spec } = plan.pod;
+  assert.deepEqual(spec.containers[0].resources, { limits: { [KVM_RESOURCE]: 1 } });
+  assert.equal(spec.hostUsers, undefined);
+  assert.equal(spec.shareProcessNamespace, true, 'init: true maps to the pause process as PID 1');
+  assert.throws(() => translateStack(model({ os: svc({ devices: ['/dev/kvm:/dev/kvm'] }) }), ctx({ caps: { kvm: false } })),
+    /no KVM device plugin/);
+  assert.throws(() => translateStack(model({ os: svc({ devices: ['/dev/fuse:/dev/fuse'] }) }), ctx()), /only \/dev\/kvm/);
+});
+
+test('GPU reservations use the standard compose syntax', () => {
+  const gpuSvc = (count) => svc({
+    deploy: { resources: { reservations: { devices: [{ driver: 'nvidia', count, capabilities: [['gpu']] }] } } },
+  });
+  const caps = { kvm: false, gpu: true, gpuCount: 2, userns: true };
+  assert.equal(translateStack(model({ ml: gpuSvc('all') }), ctx({ caps })).pod.spec.containers[0].resources.limits[GPU_RESOURCE], 2);
+  assert.equal(translateStack(model({ ml: gpuSvc(1) }), ctx({ caps })).pod.spec.containers[0].resources.limits[GPU_RESOURCE], 1);
+  assert.throws(() => translateStack(model({ ml: gpuSvc(1) }), ctx()), /no GPU device plugin/);
+});
+
+test('host networking is opt-in per project', () => {
+  const m = model({ bedrock: svc({ network_mode: 'host', ports: [port(19132, 19132)] }) });
+  assert.throws(() => translateStack(m, ctx()), /network_mode: host is not enabled for this project/);
+  const { spec } = translateStack(m, ctx({ hostNetwork: true })).pod;
+  assert.equal(spec.hostNetwork, true);
+  assert.equal(spec.hostUsers, undefined);
+  assert.equal(spec.hostAliases, undefined);
+  assert.deepEqual(spec.containers[0].ports, [{ containerPort: 19132, protocol: 'TCP' }]);
+});
+
+test('unsupported keys fail with the service and key', () => {
+  assert.throws(() => translateStack(model({ loop: svc({ privileged: true }) }), ctx()),
+    /service "loop": "privileged" is not supported under k8s/);
+  assert.throws(() => translateStack(model({ web: svc({ cap_add: ['NET_ADMIN'] }) }), ctx()), /"cap_add" is not supported/);
+  assert.throws(() => translateStack(model({ web: svc() }, { secrets: {} }), ctx()), /top-level "secrets"/);
+  assert.throws(() => translateStack(model({ web: svc({ deploy: { replicas: 2 } }) }), ctx()), /deploy.replicas/);
+});
+
+test('multi-service stacks: shared aliases, ordered builds with service contexts', () => {
+  const plan = translateStack(model({
+    birdsense: svc({
+      build: { context: `${REPO}/birdsense`, dockerfile: 'Dockerfile', additional_contexts: { birdnet: 'service:birdnet' } },
+      user: 'root',
+      environment: { BIRDSENSE_ADDR: ':8080', UNSET: null },
+    }),
+    birdnet: svc({ build: { context: `${REPO}/birdnet`, dockerfile: 'Dockerfile' } }),
+  }), ctx());
+  assert.deepEqual(plan.builds.map(b => b.service), ['birdnet', 'birdsense']);
+  assert.deepEqual(plan.builds[1].contexts, { birdnet: { service: 'birdnet' } });
+  assert.equal(plan.builds[1].context, 'birdsense');
+  const bs = plan.pod.spec.containers.find(c => c.name === 'birdsense');
+  assert.deepEqual(bs.securityContext, { runAsUser: 0 });
+  assert.deepEqual(bs.env, [{ name: 'BIRDSENSE_ADDR', value: ':8080' }]);
+  assert.deepEqual(plan.pod.spec.hostAliases[0].hostnames.sort(), ['birdnet', 'birdsense']);
+});
+
+test('command, entrypoint, healthcheck and restart policies', () => {
+  const plan = translateStack(model({
+    web: svc({
+      entrypoint: ['/bin/app'], command: ['--port', '8080'], working_dir: '/srv', tty: true, stdin_open: true,
+      healthcheck: { test: ['CMD-SHELL', 'curl -f localhost:8080'], interval: '10s', timeout: '1m30s', retries: 5 },
+      restart: 'on-failure:3',
+    }),
+  }), ctx());
+  const c = plan.pod.spec.containers[0];
+  assert.deepEqual(c.command, ['/bin/app']);
+  assert.deepEqual(c.args, ['--port', '8080']);
+  assert.equal(c.workingDir, '/srv');
+  assert.equal(c.tty, true);
+  assert.equal(c.stdin, true);
+  assert.deepEqual(c.readinessProbe, {
+    exec: { command: ['sh', '-c', 'curl -f localhost:8080'] }, periodSeconds: 10, timeoutSeconds: 90, failureThreshold: 5,
+  });
+  assert.equal(plan.pod.spec.restartPolicy, 'OnFailure');
+  const mixed = translateStack(model({ a: svc({ restart: 'no' }), b: svc({ restart: 'always' }) }), ctx());
+  assert.equal(mixed.pod.spec.restartPolicy, 'Always');
+  assert.match(mixed.warnings[0], /different restart policies/);
+});
+
+test('long project ids give valid, distinct pod names', () => {
+  const a = stackPodName(`${'x'.repeat(60)}--feature-one`);
+  const b = stackPodName(`${'x'.repeat(60)}--feature-two`);
+  assert.ok(a.length <= 63 && b.length <= 63);
+  assert.notEqual(a, b);
+  assert.match(a, /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
+});

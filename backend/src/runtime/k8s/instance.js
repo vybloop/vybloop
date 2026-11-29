@@ -1,0 +1,36 @@
+// This Loop instance's identity and host paths under the k8s runtime, from the
+// environment install.sh puts in Loop's Deployment. One cluster can run several
+// instances; everything one creates is named and labelled with LOOP_INSTANCE.
+//
+// Loop's own pod mounts the data root at /data (as in the Docker setup) and the
+// state root at /state; pods it creates mount the same directories by their
+// host paths, which is what LOOP_HOST_DATA_ROOT / LOOP_HOST_STATE_ROOT are.
+import { basename } from 'path';
+
+export const instance = {
+  name: process.env.LOOP_INSTANCE || 'loop',
+  namespace: process.env.LOOP_WORK_NAMESPACE || `loop-${process.env.LOOP_INSTANCE || 'loop'}-work`,
+  hostDataRoot: process.env.LOOP_HOST_DATA_ROOT || '/data',
+  hostStateRoot: process.env.LOOP_HOST_STATE_ROOT || '/state',
+  stateRoot: process.env.LOOP_STATE_ROOT || '/state',
+  registry: `${process.env.LOOP_REGISTRY || '127.0.0.1:5005'}/loop/${process.env.LOOP_INSTANCE || 'loop'}`,
+};
+
+// /data/<id>/git (Loop's view) → the same repo on the host.
+export function hostRepoPath(projectId) {
+  return `${instance.hostDataRoot}/${projectId}/git`;
+}
+
+export function hostVolumeRoot(projectId) {
+  return `${instance.hostStateRoot}/volumes/${projectId}`;
+}
+
+export function volumeRoot(projectId) {
+  return `${instance.stateRoot}/volumes/${projectId}`;
+}
+
+export const instanceLabel = { 'loop.instance': instance.name };
+
+export function checkoutName(dir) {
+  return basename(dir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'loop';
+}

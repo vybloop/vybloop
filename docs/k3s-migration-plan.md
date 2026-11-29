@@ -404,3 +404,34 @@ Newest last. Written as the work happens.
   before cutover. *Deferred:* `LOOP_INSTANCE` naming and the `portRange`
   overlap check move to the k8s side (Stage 3 `install.sh`), because renaming
   podman compose projects would orphan running stacks.
+- **Stage 2 done, 2026-11-29.** `runtime/k8s/compose.js` (translator),
+  `compose-config.js` (runs the reference parser), `stack-plan.js` (both, with
+  this instance's paths), `GET /api/projects/:id/stack-manifest`, and the
+  per-project `hostNetwork` opt-in (`POST /api/projects/:id/host-network`;
+  workstreams inherit it from their parent). **Corpus: 60/62 translate.** The
+  two that don't are the expected ones: minecraft-tools needs the
+  host-networking opt-in, and vybloop is privileged (second pass). Run
+  `node backend/scripts/compose-corpus.js data` to recheck. Changes from the
+  plan, found by surveying the corpus:
+  - **Published ports become `hostPort`s, not NodePorts.** 18 projects publish
+    fixed host ports from before the `${HOST_PORT}` convention (`9880:8080`,
+    `22011:22011`, `28080:8080`…), several outside any NodePort range.
+    `hostPort` binds the host port as podman's publish did, for any number. No
+    Service objects are needed. The k3s `service-node-port-range` setting is
+    now unused but harmless.
+  - **`init: true` → `shareProcessNamespace`** (the pod's pause process is PID 1
+    and reaps orphans) instead of injecting catatonit, so images are untouched.
+  - **Named volumes are seeded from the image while empty**, as Docker and
+    podman do, by an init container reading the service image through an
+    *image volume*. Without it, a volume mounted over a path the image fills
+    would come up empty. Stage 4 must confirm image volumes work on this k3s.
+  - `additional_contexts: service:<name>` (easbirdnet) is supported. Builds
+    run in dependency order and pass the earlier image as a named context.
+  - The corpus is **not committed** as fixtures. It's private project data, and
+    two projects' `.env` files (git-ignored, untracked) hold Anthropic API keys
+    that compose interpolates. The committed tests use synthetic models
+    covering each mapping.
+  - Loop's Docker image gets the standalone `docker-compose` binary
+    (checksum-pinned `ADD` stages, so existing apt layers stay cached).
+  - *Not done:* the "Show generated manifest" view in the UI. The endpoint
+    exists; the view comes with Stage 4.

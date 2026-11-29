@@ -1042,6 +1042,25 @@ export function setProjectAgentCli(id, cli) {
   return cli;
 }
 
+// Whether this project's stack may use `network_mode: host` under the k8s
+// runtime (an explicit, per-project opt-in; the admission policy enforces it).
+// A workstream follows its parent unless it has its own setting.
+export function getHostNetwork(projectId) {
+  const project = projects.find(p => p.id === projectId);
+  if (!project) return false;
+  if (typeof project.hostNetwork === 'boolean') return project.hostNetwork;
+  const parent = project.parentId ? projects.find(p => p.id === project.parentId) : null;
+  return parent?.hostNetwork === true;
+}
+
+export function setHostNetwork(projectId, enabled) {
+  const project = projects.find(p => p.id === projectId);
+  if (!project) return null;
+  project.hostNetwork = !!enabled;
+  persist();
+  return project.hostNetwork;
+}
+
 export function updateConfig(updates) {
   const allowed = ['terminalMode', 'agentCli', 'gitName', 'gitEmail', 'portRange', 'timezone'];
   const prev = { gitName: config.gitName, gitEmail: config.gitEmail, portRange: config.portRange };
