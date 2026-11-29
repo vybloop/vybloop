@@ -140,6 +140,12 @@ test('GPU reservations use the standard compose syntax, mapped like Docker --gpu
   assert.equal(env(run({ device_ids: ['1'] }), 'NVIDIA_VISIBLE_DEVICES'), '1');
   assert.equal(env(run({ count: 1, capabilities: [['gpu', 'graphics', 'utility']] }), 'NVIDIA_DRIVER_CAPABILITIES'), 'graphics,utility');
   assert.throws(() => run({ count: 3 }), /reserves 3 GPUs, but this host has 2/);
+  // What `docker-compose config` really emits for `count: all`: -1, flat
+  // capabilities, and an empty placement it adds to every deploy block.
+  const parsed = svc({ deploy: { resources: { reservations: { devices: [{ driver: 'nvidia', count: -1, capabilities: ['gpu'] }] } }, placement: {} } });
+  const real = translateStack(model({ ml: parsed }), ctx({ caps })).pod.spec;
+  assert.equal(env(real, 'NVIDIA_VISIBLE_DEVICES'), 'all');
+  assert.throws(() => translateStack(model({ ml: svc({ deploy: { placement: { constraints: ['node.role==manager'] } } }) }), ctx({ caps })), /deploy.placement is not supported/);
   assert.throws(() => run({ count: 1 }, { ...caps, gpu: false, gpuCount: 0 }), /no GPU set up for Loop/);
 
   const plain = translateStack(model({ web: svc() }), ctx({ caps })).pod.spec;

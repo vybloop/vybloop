@@ -26,9 +26,17 @@ export const AGENT_INSTRUCTIONS = [
 // services must ask for it themselves.
 const KVM_INSTRUCTION = '/dev/kvm is available, so VMs can use KVM acceleration (e.g. QEMU `-accel kvm`); a compose service needs `devices: ["/dev/kvm:/dev/kvm"]` for it.';
 
-// The instructions for a sandbox with these runtime capabilities ({ kvm }).
+// NVIDIA GPUs, when install.sh proved the NVIDIA runtime works. Every sandbox
+// sees all of them; compose services ask with Docker's standard syntax.
+const GPU_INSTRUCTION = 'NVIDIA GPUs are available here (`nvidia-smi`; CUDA apps run as usual), shared with the other sandboxes. A compose service gets them with the standard `deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: all, capabilities: [gpu] }] } } }` (`count: N` or `device_ids` for fewer); other `deploy` keys (replicas, placement…) are not supported.';
+
+// The instructions for a sandbox with these runtime capabilities ({ kvm, gpu }).
 export function agentInstructions(caps = {}) {
-  return caps.kvm ? [...AGENT_INSTRUCTIONS, KVM_INSTRUCTION] : AGENT_INSTRUCTIONS;
+  return [
+    ...AGENT_INSTRUCTIONS,
+    ...(caps.kvm ? [KVM_INSTRUCTION] : []),
+    ...(caps.gpu ? [GPU_INSTRUCTION] : []),
+  ];
 }
 
 // nano is installed in claude-inner and set as git's core.editor; exporting it

@@ -140,10 +140,15 @@ function gpuRequest(devices, where, gpuCount) {
   };
 }
 
+const isEmpty = (v) => v == null || (typeof v === 'object' && Object.keys(v).length === 0);
+
 function resources(deploy, where, gpuCount) {
   const out = { limits: {}, requests: {} };
   if (!deploy) return { out, gpu: null };
-  for (const k of Object.keys(deploy)) if (!DEPLOY_KEYS.has(k)) fail(`${where}: deploy.${k} is not supported`);
+  // The parser fills in empty defaults (always `placement: {}`), which ask for nothing.
+  for (const [k, v] of Object.entries(deploy)) {
+    if (!DEPLOY_KEYS.has(k) && !isEmpty(v)) fail(`${where}: deploy.${k} is not supported`);
+  }
   const r = deploy.resources || {};
   for (const k of Object.keys(r)) if (!['limits', 'reservations'].includes(k)) fail(`${where}: deploy.resources.${k} is not supported`);
   const conv = (spec, into, what) => {
