@@ -45,7 +45,9 @@ DATA_ROOT="$ROOT/data"
 STATE_ROOT="$ROOT/state"
 ENV_FILE="$ROOT/.env"
 [ -f "$ENV_FILE" ] || ENV_FILE="$REPO/.env"
-env_value() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed -E 's/^"(.*)"$/\1/'; }
+# Prints KEY's value from .env, or nothing. Always succeeds: under set -e a
+# failing $(env_value …) would end the script silently (e.g. with no .env).
+env_value() { [ -f "$ENV_FILE" ] || return 0; sed -n "s/^$1=//p" "$ENV_FILE" | tail -1 | sed -E 's/^"(.*)"$/\1/'; }
 PORT=${PORT_ARG:-$(env_value PORT)}
 PORT=${PORT:-9876}
 REGISTRY=127.0.0.1:5005
@@ -65,6 +67,19 @@ render() { # file → stdout, with this instance's values
       -e "s|__GPU_COUNT__|${GPU_COUNT:-0}|g" "$1"
 }
 
+# ── Host setup ───────────────────────────────────────────────────────────────
+# Loop and every pod run as root (or in a user namespace charged to root), so
+# they share root's inotify instances with everything else root runs on the
+# host. Ubuntu's default of 128 is often already used up, and Loop's file
+# watchers (and agents' dev servers) then fail with EMFILE.
+INOTIFY=$(cat /proc/sys/fs/inotify/max_user_instances)
+INOTIFY_FIX="echo 'fs.inotify.max_user_instances = 8192' | sudo tee /etc/sysctl.d/90-loop.conf && sudo sysctl --system"
+NEED_TOOLKIT=0
+if [ -z "${LOOP_NO_GPU:-}" ] && command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 \
+    && ! command -v nvidia-container-runtime >/dev/null; then
+  NEED_TOOLKIT=1
+fi
+
 # ── Cluster ──────────────────────────────────────────────────────────────────
 step "Checking the cluster"
 if ! kubectl get nodes >/dev/null 2>&1; then
@@ -72,9 +87,25 @@ if ! kubectl get nodes >/dev/null 2>&1; then
     die "k3s is installed but kubectl can't reach it with KUBECONFIG=$KUBECONFIG.
     Copy the admin kubeconfig:  mkdir -p ~/.kube && sudo install -o \"\$USER\" -m 600 /etc/rancher/k3s/k3s.yaml ~/.kube/config"
   fi
-  cat <<'EOF'
-k3s isn't installed. Install it with (needs sudo):
+  echo "This host needs some setup first. It needs sudo; run it, then rerun ./install.sh."
+  n=1
+  if [ "$NEED_TOOLKIT" = 1 ]; then
+    cat <<'MSG'
 
+1. This machine has an NVIDIA GPU but no nvidia-container-toolkit. Install it
+   before k3s (k3s registers the NVIDIA runtime only if it finds the toolkit
+   when it starts):
+   https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+   (Or skip GPU support: LOOP_NO_GPU=1 ./install.sh)
+MSG
+    n=2
+  fi
+  if [ "$INOTIFY" -lt 8192 ]; then
+    printf "\n%s. Raise root's inotify limit (Loop and every pod share it; it is %s now):\n\n  %s\n" "$n" "$INOTIFY" "$INOTIFY_FIX"
+    n=$((n + 1))
+  fi
+  printf '\n%s. Install k3s:\n\n' "$n"
+  cat <<'MSG'
   sudo mkdir -p /etc/rancher/k3s
   sudo tee /etc/rancher/k3s/config.yaml >/dev/null <<'CFG'
 disable: [traefik, servicelb]
@@ -87,21 +118,12 @@ mirrors:
 CFG
   curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -
   mkdir -p ~/.kube && sudo install -o "$USER" -m 600 /etc/rancher/k3s/k3s.yaml ~/.kube/config
-
-then rerun ./install.sh. With an NVIDIA GPU, install the driver and
-nvidia-container-toolkit before k3s: k3s registers the NVIDIA runtime only if
-it finds the toolkit when it starts.
-EOF
+MSG
   exit 1
 fi
-# Loop and every pod run as root (or in a user namespace charged to root), so
-# they share root's inotify instances with everything else root runs on the
-# host. Ubuntu's default of 128 is often already used up, and Loop's file
-# watchers (and agents' dev servers) then fail with EMFILE.
-INOTIFY=$(cat /proc/sys/fs/inotify/max_user_instances)
 if [ "$INOTIFY" -lt 8192 ]; then
   die "fs.inotify.max_user_instances is $INOTIFY; Loop needs more (pods share root's). Raise it with:
-    echo 'fs.inotify.max_user_instances = 8192' | sudo tee /etc/sysctl.d/90-loop.conf && sudo sysctl --system"
+    $INOTIFY_FIX"
 fi
 # Loop's images come from the local registry over plain HTTP; without this k3s
 # pulls them over HTTPS and every pod fails with ErrImagePull.
@@ -228,7 +250,7 @@ if [ "$ONLY_LOOP" = 0 ]; then
   fi
   agent_env=()
   for k in ANTHROPIC_API_KEY OPENAI_API_KEY; do
-    v=$(env_value "$k" || true); [ -n "$v" ] && agent_env+=(--from-literal="$k=$v")
+    v=$(env_value "$k"); if [ -n "$v" ]; then agent_env+=(--from-literal="$k=$v"); fi
   done
   kubectl -n "$WORK_NS" create secret generic loop-agent-env "${agent_env[@]}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   PEM=$(ls "$ROOT"/*.pem 2>/dev/null | head -1 || true)   # the instance's own key, never another's
