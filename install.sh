@@ -231,7 +231,66 @@ if [ "$ONLY_LOOP" = 0 ]; then
   fi
 fi
 
-# ── Cluster ──────────────────────────────────────────────────────────────────
+# ── Bridge netfilter ─────────────────────────────────────────────────────────
+# A pod reaching a Service whose backend is on the same node (cluster DNS, every
+# lookup) needs bridged traffic to pass through iptables, or the reply skips the
+# un-DNAT and is dropped: DNS times out while raw internet access still works.
+# k3s turns net.bridge.bridge-nf-call-iptables on when it starts, but a sysctl.d
+# file setting it to 0 (left over from libvirt/VM bridge setups) switches it off
+# again whenever sysctl.d is reapplied. Turning it on affects every bridge on the
+# host, VMs' included, so this gets its own approval and --yes doesn't apply it.
+BRIDGE_NF_CONF=/etc/sysctl.d/zz-loop-bridge.conf  # sorts after other sysctl.d files
+sysctl_files() { # in the order sysctl --system applies them (same name: /etc wins)
+  local d f
+  for d in /etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d; do
+    for f in "$d"/*.conf; do [ -f "$f" ] && echo "${f##*/} $f"; done
+  done | LC_ALL=C sort -s -k1,1 | awk '!seen[$1]++ { print $2 }'
+  [ -f /etc/sysctl.conf ] && echo /etc/sysctl.conf
+}
+bridge_nf_boot() { # → "VALUE FILE" of the last file setting bridge-nf-call-iptables, or nothing
+  local f v last=""
+  while read -r f; do
+    v=$(sed -nE 's#^[[:space:]]*-?net[./]bridge[./]bridge-nf-call-iptables[[:space:]]*=[[:space:]]*([0-9]+).*#\1#p' "$f" 2>/dev/null | tail -1)
+    [ -n "$v" ] && last="$v $f"
+  done < <(sysctl_files)
+  echo "$last"
+}
+bridge_nf_live() { cat /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null; }  # empty: br_netfilter not loaded
+do_bridge_nf() {
+  sudo_sh "printf '%s\n' '# Loop (k3s): pods reaching Services on this node, cluster DNS included, need this' 'net.bridge.bridge-nf-call-iptables = 1' 'net.bridge.bridge-nf-call-ip6tables = 1' > $BRIDGE_NF_CONF"
+  run ${SUDO:-} modprobe br_netfilter
+  run ${SUDO:-} sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6tables=1
+  local v f; read -r v f <<<"$(bridge_nf_boot)"
+  [ "$v" = 0 ] && printf '\033[33m    warning: %s still sets it to 0 and is applied after %s; edit it there\033[0m\n' "$f" "$BRIDGE_NF_CONF"
+  return 0
+}
+
+live=$(bridge_nf_live)
+read -r boot boot_file <<<"$(bridge_nf_boot)"
+if [ "$live" = 0 ] || [ "$boot" = 0 ]; then
+  if [ "$live" = 0 ]; then
+    why="net.bridge.bridge-nf-call-iptables is 0, so pods can't reach cluster DNS (agents can't resolve api.anthropic.com)"
+  else
+    why="$boot_file sets net.bridge.bridge-nf-call-iptables=0; whenever sysctl.d is reapplied, pods lose cluster DNS"
+  fi
+  [ "$boot" = 0 ] && [ "$live" = 0 ] && why="$why. It comes from $boot_file"
+  fix="Set it (and the ip6tables one) to 1 now and in $BRIDGE_NF_CONF. This sends traffic on every bridge on this host, VMs' included, through iptables"
+  if [ "$ONLY_LOOP" = 1 ]; then
+    printf '\033[33mwarning: %s.\n  Rerun ./install.sh without --only-loop to fix it.\033[0m\n' "$why" >&2
+  else
+    step "Bridge netfilter"
+    note "$why."
+    note "Fix: $fix."
+    reply=n
+    if interactive; then read -rp "  Apply this? [y/N] " reply; fi
+    case "$reply" in
+      y|Y|yes|Yes) do_bridge_nf ;;
+      *) printf '\033[33m    Skipped. Sandboxes will have no DNS until you run:\n      sudo sysctl -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6tables=1\n    (and fix %s)\033[0m\n' "${boot_file:-the sysctl.d file}" ;;
+    esac
+  fi
+fi
+
+# ── Cluster──────────────────────────────────────────────────────────────────
 step "Checking the cluster"
 if ! cluster_reachable; then
   if k3s_installed; then
