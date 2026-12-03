@@ -34,6 +34,10 @@ test('the pod: rootless, cache in Loop storage, spec hash follows the settings',
   const c = pod.spec.containers[0];
   assert.equal(c.securityContext.runAsUser, 1000);
   assert.equal(c.securityContext.privileged, undefined);
+  assert.equal(c.securityContext.seccompProfile, undefined, 'confined unless asked');
+  const unconfined = buildkitPod({ s: { ...s, unconfined: true }, env: {}, mount: claim }).spec.containers[0].securityContext;
+  assert.equal(unconfined.seccompProfile.type, 'Unconfined');
+  assert.equal(unconfined.appArmorProfile.type, 'Unconfined');
   assert.match(c.command[2], /--oci-worker-no-process-sandbox/);
   assert.match(c.command[2], /--addr=tcp:\/\/0\.0\.0\.0:1234/);
   assert.deepEqual(c.volumeMounts, [{ name: 'storage', mountPath: '/home/user/.local/share/buildkit', subPath: 'state/buildkit' }]);

@@ -6,7 +6,9 @@
 //
 // LOOP_BUILDKIT=pod: Loop runs its own, on demand. The first build starts a
 // pod `buildkitd` in the work namespace (rootless, no process sandbox, so it
-// needs no privileges); Loop reaches it over TCP on the pod network and deletes
+// needs no privileges; under a sandboxed runtime such as gVisor that's enough,
+// while under runc rootless BuildKit also needs seccomp and AppArmor
+// unconfined: LOOP_BUILDKIT_UNCONFINED=1, if the admission policy allows it); Loop reaches it over TCP on the pod network and deletes
 // it once no build has run for LOOP_BUILDKIT_IDLE_MINUTES. Its cache lives in
 // Loop's storage (/state/buildkit), so it survives the pod, capped by
 // BuildKit's GC at LOOP_BUILDKIT_CACHE. The TCP port has no auth: the
@@ -30,6 +32,7 @@ export function buildkitSettings(env = process.env) {
     idleMinutes: Number(env.LOOP_BUILDKIT_IDLE_MINUTES || 10),
     cache: env.LOOP_BUILDKIT_CACHE || '10GB',
     memory: env.LOOP_BUILDKIT_MEMORY || '',
+    unconfined: env.LOOP_BUILDKIT_UNCONFINED === '1',
   };
 }
 
@@ -78,8 +81,7 @@ export function buildkitPod({ s = settings, env = process.env, mount } = {}) {
         securityContext: {
           runAsUser: 1000,
           runAsGroup: 1000,
-          seccompProfile: { type: 'Unconfined' },
-          appArmorProfile: { type: 'Unconfined' },
+          ...(s.unconfined ? { seccompProfile: { type: 'Unconfined' }, appArmorProfile: { type: 'Unconfined' } } : {}),
         },
         readinessProbe: { exec: { command: ['buildctl', 'debug', 'workers'] }, periodSeconds: 2, failureThreshold: 150 },
         ...(s.memory ? { resources: { requests: { memory: '256Mi' }, limits: { memory: s.memory } } } : {}),
