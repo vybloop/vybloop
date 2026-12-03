@@ -180,6 +180,7 @@ const RESTART = { no: 'Never', always: 'Always', 'unless-stopped': 'Always', 'on
 //   podName, stack, annotations  optional: name, loop.stack label (dev |
 //                 release), extra annotations
 //   affinity      optional: the pod's affinity
+//   imagePullSecrets  optional: the pod's image pull secrets
 //   registry      image prefix for built images, e.g. 127.0.0.1:5005/loop/<instance>
 //   caps          { kvm, gpu, gpuCount, userns, hostAccess } (hostAccess false:
 //                 KVM, GPUs and host networking are unavailable here)
@@ -461,6 +462,7 @@ export function translateStack(model, ctx) {
     ...(usesGpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
     ...(hostAliases.length ? { hostAliases } : {}),
     ...(ctx.affinity ? { affinity: ctx.affinity } : {}),
+    ...(ctx.imagePullSecrets ? { imagePullSecrets: ctx.imagePullSecrets } : {}),
     ...(initContainers.length ? { initContainers } : {}),
     containers,
     ...(volumes.size ? { volumes: [...volumes.values()] } : {}),

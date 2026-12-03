@@ -5,7 +5,8 @@
 // Loop's own pod mounts the data root at /data (as in the Docker setup) and the
 // state root at /state; pods it creates mount the same directories by their
 // host paths, which is what LOOP_HOST_DATA_ROOT / LOOP_HOST_STATE_ROOT are.
-import { basename } from 'path';
+import { basename, join } from 'path';
+import { repositoryList } from './registry.js';
 
 export const instance = {
   name: process.env.LOOP_INSTANCE || 'loop',
@@ -70,6 +71,16 @@ export function podStorage(entries, mount = storageMount) {
 }
 
 // With a claim, a pod must run where the volume is attached: next to Loop.
+// The repositories Loop has pushed stack images to, for pruning deleted
+// projects' images where the registry won't list its catalog.
+export const pushedRepos = repositoryList(join(instance.stateRoot, 'registry-repositories.json'));
+
+// LOOP_IMAGE_PULL_SECRET: a docker-registry Secret (in the pods' namespace)
+// the kubelet uses to pull images for every pod Loop creates.
+export function imagePullSecrets(env = process.env) {
+  return env.LOOP_IMAGE_PULL_SECRET ? { imagePullSecrets: [{ name: env.LOOP_IMAGE_PULL_SECRET }] } : {};
+}
+
 export function storageAffinity() {
   if (!storageClaim) return {};
   return {

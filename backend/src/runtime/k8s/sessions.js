@@ -9,7 +9,7 @@ import { join } from 'path';
 import { kubectl, getOrNull, listPods, deletePods, selector } from './kubectl.js';
 import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
-import { instance, podStorage, storageAffinity } from './instance.js';
+import { instance, podStorage, storageAffinity, imagePullSecrets } from './instance.js';
 import { prepareSandbox, BUILDKIT_ADDR } from './sandbox.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
 
@@ -118,6 +118,7 @@ export function sessionPod({ projectId, type, spec, image }) {
       ...(userns ? { hostUsers: false } : {}),
       ...(caps.gpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
       ...storageAffinity(),
+      ...imagePullSecrets(),
       containers: [{
         name: 'main',
         image,

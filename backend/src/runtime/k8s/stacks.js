@@ -12,6 +12,7 @@ import { fillImages, stackPodName, stackService, accessAnnotations, isTranslateE
 import { stackPlan } from './stack-plan.js';
 import { capabilities } from './sessions.js';
 import { BUILDKIT_ADDR } from './sandbox.js';
+import { pushedRepos } from './instance.js';
 
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
 const HEARTBEAT_MS = 20_000;
@@ -184,6 +185,7 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   for (const b of plan.builds) {
     if (entry.cancelled) throw new Cancelled();
     buf.add(`[loop] Building ${b.service} (${b.context || '.'}/${b.dockerfile})`);
+    try { pushedRepos.add(b.ref); } catch (err) { console.error('[stack] could not record', b.ref, err.message); }
     const digest = await runBuild(id, entry, buildArgs(b, repoPath, built), buf);
     built[b.service] = `${b.ref}@${digest}`;
   }

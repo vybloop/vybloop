@@ -7,7 +7,7 @@ import { readdirSync, statSync, rmSync, existsSync } from 'fs';
 import { join } from 'path';
 import { getProjectLabel } from '../../data.js';
 import { listPods, selector } from './kubectl.js';
-import { instance } from './instance.js';
+import { instance, pushedRepos } from './instance.js';
 import { catalog, listTags, deleteImage } from './registry.js';
 
 const VOLUMES = () => join(instance.stateRoot, 'volumes');
@@ -108,16 +108,22 @@ export async function pruneProjectStorage(isLiveProject) {
       volumes++;
     }
   }
+  // Stack images of deleted projects: the repositories Loop recorded pushing
+  // to, plus the registry's catalog where it will list one.
   let images = 0;
-  const prefix = `${instance.registry.slice(instance.registry.indexOf('/') + 1)}/stacks/`;
-  for (const repo of await catalog(instance.registry).catch(() => [])) {
-    if (!repo.startsWith(prefix)) continue;
-    const project = repo.slice(prefix.length).split('/')[0];
+  const host = instance.registry.split('/')[0];
+  const prefix = `${instance.registry}/stacks/`;
+  const listed = (await catalog(instance.registry).catch(() => [])).map(r => `${host}/${r}`);
+  for (const image of new Set([...pushedRepos.read(), ...listed])) {
+    if (!image.startsWith(prefix)) continue;
+    const project = image.slice(prefix.length).split('/')[0];
     if (!PROJECT_ID_RE.test(project) || isLiveProject(project)) continue;
-    const image = `${instance.registry.split('/')[0]}/${repo}`;
-    for (const tag of await listTags(image).catch(() => [])) {
-      if (await deleteImage(`${image}:${tag}`).catch(() => false)) images++;
+    let left = 0;
+    for (const tag of await listTags(image).catch(() => [null])) {
+      if (tag && await deleteImage(`${image}:${tag}`).catch(() => false)) images++;
+      else left++;
     }
+    if (!left) pushedRepos.remove(image);
   }
   console.log(`[gc] removed ${volumes} deleted-project volume dir(s), ${images} image(s)`);
 }

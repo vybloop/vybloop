@@ -298,3 +298,10 @@ test('without host access, KVM, GPUs and host networking are refused as unavaila
     /network_mode: host is not available on this Loop/);
   assert.ok(translateStack(model({ web: svc({ ports: [port(24001, 8080)] }) }), ctx({ caps })).pod);
 });
+
+test('image pull secrets reach the stack pod', () => {
+  const secrets = [{ name: 'registry-pull' }];
+  const { pod } = translateStack(model({ web: svc({ ports: [port(24001, 8080)] }) }), ctx({ imagePullSecrets: secrets }));
+  assert.deepEqual(pod.spec.imagePullSecrets, secrets);
+  assert.equal(translateStack(model({ web: svc() }), ctx()).pod.spec.imagePullSecrets, undefined);
+});

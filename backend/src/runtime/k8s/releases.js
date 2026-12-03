@@ -5,7 +5,7 @@
 import { getHostNetwork, getReleasePort, getAppAccess } from '../../data.js';
 import { composeModel } from './compose-config.js';
 import { translateStack, releasePodName, isTranslateError } from './compose.js';
-import { instance, storageMount, storageAffinity } from './instance.js';
+import { instance, storageMount, storageAffinity, imagePullSecrets } from './instance.js';
 import { checkBindMounts } from './stack-plan.js';
 import { capabilities } from './sessions.js';
 import { kubectl, getOrNull } from './kubectl.js';
@@ -31,6 +31,7 @@ export async function releasePlan(id, dir, n) {
     volumeDir: `/state/release-volumes/${id}`,
     mount: storageMount,
     ...storageAffinity(),
+    ...imagePullSecrets(),
     registry: instance.registry,
     caps: capabilities(),
     hostNetwork: getHostNetwork(id),
