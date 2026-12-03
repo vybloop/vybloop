@@ -10,7 +10,8 @@ import { kubectl, getOrNull, listPods, deletePods, selector } from './kubectl.js
 import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets } from './instance.js';
-import { prepareSandbox, BUILDKIT_ADDR } from './sandbox.js';
+import { prepareSandbox } from './sandbox.js';
+import { buildkitAddr } from './buildkit.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
 
 // Secret (in the work namespace, written by install.sh) holding the API keys
@@ -138,12 +139,13 @@ export function sessionPod({ projectId, type, spec, image }) {
 
 // Runs in the session's PTY:
 //   $1 warning  $2 tag  $3 dockerfile  $4 context  $5 base image  $6 pod  $7 manifest  $8 namespace
+//   $9 BuildKit address
 // Build the sandbox image if needed (output streams into the tab), then make
 // sure the pod exists and runs, then attach. An existing running pod is reused
 // as is: that's the reattach after a disconnect or a Loop restart. A finished
 // one is replaced; a terminating one (just restarted) is waited out.
 const SESSION_SCRIPT = `
-warning=$1 tag=$2 dockerfile=$3 context=$4 img=$5 pod=$6 manifest=$7 ns=$8
+warning=$1 tag=$2 dockerfile=$3 context=$4 img=$5 pod=$6 manifest=$7 ns=$8 buildkit=$9
 kubectl() { command kubectl -n "$ns" "$@"; }
 info() { printf '\\033[36m%s\\033[0m\\n' "$*"; }
 if [ -n "$warning" ]; then
@@ -171,7 +173,7 @@ if [ -z "$phase" ]; then
     # A session that waited on the lock finds the image fully cached: this
     # rebuild costs a cache check and a no-op push.
     info 'Building sandbox image from ${CONTEXT_DIR}/ ...'
-    if buildctl --addr ${BUILDKIT_ADDR} build --progress=plain \\
+    if buildctl --addr "$buildkit" build --progress=plain \\
         --frontend dockerfile.v0 --local context="$context" --local dockerfile="$(dirname "$dockerfile")" \\
         --opt filename="$(basename "$dockerfile")" --opt label:loop.sandbox=1 \\
         --output "type=image,name=$tag,push=true"; then
@@ -212,13 +214,26 @@ export async function sessionCommand({ projectId, type, repoPath, spec }) {
   mkdirSync(SESSION_DIR, { recursive: true });
   const manifest = join(SESSION_DIR, `${name}.json`);
   writeFileSync(manifest, JSON.stringify(sessionPod({ projectId, type, spec, image: '__LOOP_SANDBOX_IMAGE__' })));
-  const { tag = '', dockerfile = '', context = '' } = sandbox.build || {};
+  let { tag = '', dockerfile = '', context = '' } = sandbox.build || {};
+  let warning = sandbox.warning || '';
+  let addr = '';
+  if (tag) {
+    // Starts BuildKit if Loop runs it on demand. If it won't start, the
+    // session starts on the base image, as after a failed build.
+    try {
+      addr = await buildkitAddr();
+    } catch (err) {
+      console.error('[sandbox] BuildKit did not start:', err.message);
+      warning = [warning, `BuildKit did not start (${err.message}), so the sandbox image was not built: starting on the base image. Restart the sandbox to try again.`].filter(Boolean).join('\n');
+      tag = '';
+    }
+  }
   return {
     command: [
       'sh', '-c', SESSION_SCRIPT, 'loop-session',
-      sandbox.warning || '', tag, dockerfile, context,
+      warning, tag, dockerfile, context,
       sandbox.build ? instance.baseImage : sandbox.image,
-      name, manifest, instance.namespace,
+      name, manifest, instance.namespace, addr,
     ],
     image: sandbox.image,
   };

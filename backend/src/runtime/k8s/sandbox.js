@@ -1,15 +1,12 @@
 // Sandbox images under k8s: `<registry>/sandbox:<hash>` on top of this
 // instance's `claude-inner` (built and pushed by install.sh / dev.sh, named by
-// LOOP_BASE_IMAGE). Builds run on the cluster's BuildKit through its socket,
-// which Loop's pod mounts; see ../../sandbox-image.js for the hash and the
-// generated Dockerfile.
+// LOOP_BASE_IMAGE). Builds run on BuildKit (buildkit.js); see
+// ../../sandbox-image.js for the hash and the generated Dockerfile.
 import {
   describeSandbox as describe, prepareSandbox as prepare, currentSandboxTags,
 } from '../../sandbox-image.js';
 import { manifestDigest, listTags, deleteImage } from './registry.js';
 import { instance } from './instance.js';
-
-export const BUILDKIT_ADDR = process.env.LOOP_BUILDKIT_ADDR || 'unix:///run/buildkit/buildkitd.sock';
 
 const SANDBOX_REPO = `${instance.registry}/sandbox`;
 

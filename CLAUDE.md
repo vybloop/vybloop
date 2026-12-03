@@ -307,6 +307,12 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_IMAGE_PULL_SECRET` | — | Name of a docker-registry Secret in the pods' namespace, set as `imagePullSecrets` on every pod Loop creates (sessions, stacks, releases, the agent installer). |
 | `LOOP_BASE_IMAGE` | `<registry>/claude-inner:latest` | The sandbox base image, when it comes from somewhere other than this instance's repositories. |
 | `LOOP_HOST_ACCESS` | `1` | `0`: nothing on the node is Loop's to use. Loop doesn't read nodes (no node RBAC needed), KVM and GPUs are off whatever `LOOP_GPU_COUNT` says, and `network_mode: host`, `/dev/kvm` and GPU reservations fail as "not available on this Loop" (the host-networking opt-in is refused and hidden). Loop's own pod then needn't be on the host network either; that's the deployment's choice. |
+| `LOOP_BUILDKIT_ADDR` | `unix:///run/buildkit/buildkitd.sock` | The BuildKit daemon builds go to (install.sh: the shared one in `loop-infra`). |
+| `LOOP_BUILDKIT` | — | `pod`: Loop runs its own BuildKit on demand instead (see "BuildKit on demand"). |
+| `LOOP_BUILDKIT_IDLE_MINUTES` | `10` | With `LOOP_BUILDKIT=pod`: delete the BuildKit pod after this long without a build. |
+| `LOOP_BUILDKIT_CACHE` | `10GB` | With `LOOP_BUILDKIT=pod`: the cache size BuildKit's GC keeps. |
+| `LOOP_BUILDKIT_MEMORY` | — | With `LOOP_BUILDKIT=pod`: the pod's memory limit (e.g. `4Gi`); a build that needs more fails out of memory. |
+| `LOOP_BUILDKIT_IMAGE` | `moby/buildkit:v0.35.1-rootless` | With `LOOP_BUILDKIT=pod`: the image it runs. |
 | `LOOP_STORAGE_CLAIM` | — | Keep data and state on this PersistentVolumeClaim instead of host directories (see "Storage on a claim"). |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
@@ -332,6 +338,12 @@ What a deployment in this mode needs (install.sh doesn't do it; it's for a diffe
 - `LOOP_SANDBOX_API_KEY` from a Secret, so the token key isn't a file on the shared volume.
 
 Bind mounts are subPaths of the repo's volume; the kubelet refuses a subPath that resolves outside its volume, but with a claim that volume is the whole claim. So `checkBindMounts()` (stack-plan.js) also refuses, before the pod is made, any bind mount that resolves outside the repo through a symlink (a commit can carry them too, so releases check as well). Named volumes' Loop paths are on the stack pod's `loop.volumes` annotation, which the Volumes dialog uses to tell which are in use.
+
+### BuildKit on demand — `runtime/k8s/buildkit.js`
+
+Every build (sandbox images in the session PTY, stack and release images) gets its daemon's address from `buildkitAddr()`. By default that's `LOOP_BUILDKIT_ADDR`. With `LOOP_BUILDKIT=pod`, the first build creates the pod `buildkitd` (label `loop.kind=buildkit`) in the work namespace and waits for it: rootless BuildKit with no process sandbox (uid 1000, seccomp and AppArmor unconfined, no privileges), listening on TCP 1234 on the pod network. Its cache is `/state/buildkit` in Loop's storage (an init container chowns it), so it survives the pod; `buildkitd.toml` comes from the settings (GC cap, plain HTTP for a registry Loop speaks HTTP to). A check every minute deletes the pod once no `buildctl build` process (all builds are Loop's children, the PTY ones included) has run for `LOOP_BUILDKIT_IDLE_MINUTES`. A pod made from older settings (its `loop.spec` hash) is replaced on the next build when none is running. If it won't start, a session starts on the base image with a warning and a stack fails with the error.
+
+What a deployment in this mode needs: the registry reachable from the pod network (not `127.0.0.1`), registry credentials through `DOCKER_CONFIG` (buildctl hands them to the daemon per build; the daemon holds none), and, since the TCP port has no auth, a NetworkPolicy that admits only Loop's pod to `loop.kind=buildkit` pods.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 

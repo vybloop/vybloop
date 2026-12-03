@@ -11,7 +11,7 @@ import { kubectl, getOrNull, spawnKubectl } from './kubectl.js';
 import { fillImages, stackPodName, stackService, accessAnnotations, isTranslateError } from './compose.js';
 import { stackPlan } from './stack-plan.js';
 import { capabilities } from './sessions.js';
-import { BUILDKIT_ADDR } from './sandbox.js';
+import { buildkitAddr } from './buildkit.js';
 import { pushedRepos } from './instance.js';
 
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
@@ -36,11 +36,11 @@ function lines(chunk, state, onLine) {
 
 // Run a build step, streaming its output into the Logs buffer. Resolves to the
 // pushed image digest.
-function runBuild(id, entry, args, buf) {
+function runBuild(id, entry, addr, args, buf) {
   return new Promise((resolve, reject) => {
     const dir = mkdtempSync(join(tmpdir(), 'loop-stack-build-'));
     const meta = join(dir, 'metadata.json');
-    const proc = spawn('buildctl', ['--addr', BUILDKIT_ADDR, 'build', '--progress=plain', ...args, '--metadata-file', meta], {
+    const proc = spawn('buildctl', ['--addr', addr, 'build', '--progress=plain', ...args, '--metadata-file', meta], {
       detached: true,
     });
     entry.proc = proc;
@@ -182,11 +182,14 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   for (const w of plan.warnings) buf.add(`[loop] Note: ${w}`);
 
   const built = {};
+  const addr = plan.builds.length
+    ? await buildkitAddr({ onStart: () => buf.add('[loop] Starting BuildKit...') })
+    : null;
   for (const b of plan.builds) {
     if (entry.cancelled) throw new Cancelled();
     buf.add(`[loop] Building ${b.service} (${b.context || '.'}/${b.dockerfile})`);
     try { pushedRepos.add(b.ref); } catch (err) { console.error('[stack] could not record', b.ref, err.message); }
-    const digest = await runBuild(id, entry, buildArgs(b, repoPath, built), buf);
+    const digest = await runBuild(id, entry, addr, buildArgs(b, repoPath, built), buf);
     built[b.service] = `${b.ref}@${digest}`;
   }
   if (entry.cancelled) throw new Cancelled();

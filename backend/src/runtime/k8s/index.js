@@ -10,6 +10,7 @@ import { releaseUp, releaseDown, releaseState, releasePorts, releaseLogs, setRel
 import * as storage from './storage.js';
 import { KVM_RESOURCE } from './compose.js';
 import { instance } from './instance.js';
+import { startBuildkitReaper } from './buildkit.js';
 
 // What the node offers, read once at startup: the KVM device plugin's resource
 // says whether KVM is there. GPUs, user namespaces and /dev/kvm's mode can't be
@@ -40,6 +41,7 @@ async function init() {
     kvmWorldRw: hostAccess && process.env.LOOP_KVM_WORLD_RW === '1',
   };
   setCapabilities(caps);
+  startBuildkitReaper();
   console.log(`[k8s] capabilities: ${JSON.stringify(caps)}`);
 }
 
