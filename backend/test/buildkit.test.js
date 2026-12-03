@@ -43,6 +43,8 @@ test('the pod: rootless, cache in Loop storage, spec hash follows the settings',
   assert.deepEqual(c.volumeMounts, [{ name: 'storage', mountPath: '/home/user/.local/share/buildkit', subPath: 'state/buildkit' }]);
   assert.equal(pod.spec.volumes[0].persistentVolumeClaim.claimName, 'loop-storage');
   assert.deepEqual(pod.spec.imagePullSecrets, [{ name: 'reg' }]);
+  assert.equal(pod.spec.runtimeClassName, undefined);
+  assert.equal(buildkitPod({ s, env: { LOOP_RUNTIME_CLASS: 'gvisor' }, mount: claim }).spec.runtimeClassName, 'gvisor');
   assert.equal(c.resources, undefined);
   const bigger = buildkitPod({ s: { ...s, memory: '4Gi' }, env: {}, mount: claim });
   assert.equal(bigger.spec.containers[0].resources.limits.memory, '4Gi');

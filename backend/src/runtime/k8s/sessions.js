@@ -9,7 +9,7 @@ import { join } from 'path';
 import { kubectl, getOrNull, listPods, deletePods, selector } from './kubectl.js';
 import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
-import { instance, podStorage, storageAffinity, imagePullSecrets } from './instance.js';
+import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { prepareSandbox } from './sandbox.js';
 import { buildkitAddr } from './buildkit.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
@@ -117,7 +117,7 @@ export function sessionPod({ projectId, type, spec, image }) {
       // The pause process is PID 1 and reaps orphans.
       shareProcessNamespace: true,
       ...(userns ? { hostUsers: false } : {}),
-      ...(caps.gpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
+      ...(caps.gpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : runtimeClass()),
       ...storageAffinity(),
       ...imagePullSecrets(),
       containers: [{

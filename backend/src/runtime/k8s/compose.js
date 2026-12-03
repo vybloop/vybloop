@@ -181,6 +181,7 @@ const RESTART = { no: 'Never', always: 'Always', 'unless-stopped': 'Always', 'on
 //                 release), extra annotations
 //   affinity      optional: the pod's affinity
 //   imagePullSecrets  optional: the pod's image pull secrets
+//   runtimeClass  optional: the pod's RuntimeClass (a GPU pod gets the GPU one)
 //   registry      image prefix for built images, e.g. 127.0.0.1:5005/loop/<instance>
 //   caps          { kvm, gpu, gpuCount, userns, hostAccess } (hostAccess false:
 //                 KVM, GPUs and host networking are unavailable here)
@@ -459,7 +460,7 @@ export function translateStack(model, ctx) {
     // NVIDIA runtime's hook isn't known to work in one).
     ...(ctx.caps.userns && !hostNetwork && !kvm && !usesGpu ? { hostUsers: false } : {}),
     // Containers that don't set NVIDIA_VISIBLE_DEVICES get no GPU from it.
-    ...(usesGpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
+    ...(usesGpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : ctx.runtimeClass ? { runtimeClassName: ctx.runtimeClass } : {}),
     ...(hostAliases.length ? { hostAliases } : {}),
     ...(ctx.affinity ? { affinity: ctx.affinity } : {}),
     ...(ctx.imagePullSecrets ? { imagePullSecrets: ctx.imagePullSecrets } : {}),

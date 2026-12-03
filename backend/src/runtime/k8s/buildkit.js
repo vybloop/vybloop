@@ -17,7 +17,7 @@
 import { readdirSync, readFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { kubectl, getOrNull } from './kubectl.js';
-import { instance, podStorage, storageAffinity, imagePullSecrets } from './instance.js';
+import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { registryUrl } from './registry.js';
 
 export const POD = 'buildkitd';
@@ -62,6 +62,7 @@ export function buildkitPod({ s = settings, env = process.env, mount } = {}) {
       terminationGracePeriodSeconds: 10,
       ...storageAffinity(),
       ...imagePullSecrets(env),
+      ...runtimeClass(env),
       // The cache directory is created root-owned; buildkitd runs as uid 1000.
       initContainers: [{
         name: 'cache-owner',

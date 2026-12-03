@@ -5,7 +5,7 @@ import { relative, isAbsolute } from 'path';
 import { composeEnv, getHostNetwork } from '../../data.js';
 import { composeModel } from './compose-config.js';
 import { translateStack, TranslateError } from './compose.js';
-import { instance, storageMount, storageAffinity, imagePullSecrets } from './instance.js';
+import { instance, storageMount, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 
 export async function stackPlan(projectId, repoPath, caps) {
   const model = await composeModel(repoPath, projectId, composeEnv(projectId));
@@ -19,6 +19,7 @@ export async function stackPlan(projectId, repoPath, caps) {
     mount: storageMount,
     ...storageAffinity(),
     ...imagePullSecrets(),
+    runtimeClass: runtimeClass().runtimeClassName,
     registry: instance.registry,
     caps,
     hostNetwork: getHostNetwork(projectId),

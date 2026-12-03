@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { kubectl, getOrNull } from './kubectl.js';
-import { instance, podStorage, storageAffinity, imagePullSecrets } from './instance.js';
+import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const INSTALL_SCRIPT = join(__dirname, '../../../inner-container/install-agents.sh');
@@ -33,6 +33,7 @@ export async function installAgents() {
         automountServiceAccountToken: false,
         enableServiceLinks: false,
         ...imagePullSecrets(),
+        ...runtimeClass(),
         containers: [{
           name: 'install',
           image: instance.baseImage,

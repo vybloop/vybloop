@@ -305,3 +305,12 @@ test('image pull secrets reach the stack pod', () => {
   assert.deepEqual(pod.spec.imagePullSecrets, secrets);
   assert.equal(translateStack(model({ web: svc() }), ctx()).pod.spec.imagePullSecrets, undefined);
 });
+
+test('the configured RuntimeClass, unless the pod needs the GPU one', () => {
+  const { pod } = translateStack(model({ web: svc() }), ctx({ runtimeClass: 'gvisor' }));
+  assert.equal(pod.spec.runtimeClassName, 'gvisor');
+  assert.equal(translateStack(model({ web: svc() }), ctx()).pod.spec.runtimeClassName, undefined);
+  const gpu = svc({ deploy: { resources: { reservations: { devices: [{ driver: 'nvidia', count: 1, capabilities: [['gpu']] }] } } } });
+  const caps = { kvm: false, gpu: true, gpuCount: 1, userns: true };
+  assert.equal(translateStack(model({ ml: gpu }), ctx({ caps, runtimeClass: 'gvisor' })).pod.spec.runtimeClassName, GPU_RUNTIME_CLASS);
+});

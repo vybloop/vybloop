@@ -81,6 +81,12 @@ export function imagePullSecrets(env = process.env) {
   return env.LOOP_IMAGE_PULL_SECRET ? { imagePullSecrets: [{ name: env.LOOP_IMAGE_PULL_SECRET }] } : {};
 }
 
+// LOOP_RUNTIME_CLASS: the RuntimeClass for every pod Loop creates (e.g. a
+// sandboxed runtime). A GPU pod keeps the GPU runtime instead.
+export function runtimeClass(env = process.env) {
+  return env.LOOP_RUNTIME_CLASS ? { runtimeClassName: env.LOOP_RUNTIME_CLASS } : {};
+}
+
 export function storageAffinity() {
   if (!storageClaim) return {};
   return {
