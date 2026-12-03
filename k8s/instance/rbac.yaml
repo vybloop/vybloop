@@ -27,6 +27,10 @@ rules:
     resources: [configmaps]
     resourceNames: [loop-policy]
     verbs: [get, update, patch]
+  # A Service in front of each stack, for whatever routes hostnames to apps.
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, create, patch, delete]
   # Each session's sandbox API token, in a Secret next to its pod.
   - apiGroups: [""]
     resources: [secrets]

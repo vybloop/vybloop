@@ -21,7 +21,8 @@
 // App stacks (the repo's compose file)
 //   prepareStackUp(id); stackUp(id, repoPath, buf) -> logs-since timestamp
 //   cancelStackUp(id, buf); stackDown(id, repoPath)
-//   stackPorts(id, repoPath) -> [{ containerPort, protocol, hostPort }]
+//   stackPorts(id, repoPath) -> [{ containerPort, protocol, hostPort? }] (hostPort
+//       absent when host ports are off; server.js adds `url` from app-urls.js)
 //   stackRunning(id, repoPath) -> boolean; logStackState(id, buf)
 //   followStackLogs(id, repoPath, since, { onLine, onEnd }) -> { stop() }
 // Storage

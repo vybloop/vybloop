@@ -4473,6 +4473,12 @@ class LoopProjectScreen extends LitElement {
     if (this._running) this._fetchPorts();
   }
 
+  // A published port's address: the URL Loop reports for it, else its host
+  // port on the host serving this page.
+  _appUrl(port) {
+    return port.url || `http://${window.location.hostname}:${port.hostPort}`;
+  }
+
   async _fetchPorts() {
     if (!this.project) return;
     try {
@@ -5009,13 +5015,13 @@ class LoopProjectScreen extends LitElement {
             ${this._running ? html`
               ${this._ports.length ? html`
                 <a class="server-bar"
-                  href="http://${window.location.hostname}:${this._ports[0].hostPort}"
+                  href=${this._appUrl(this._ports[0])}
                   target="_blank" rel="noopener noreferrer">
                   <div class="server-info">
                     <span class="server-dot"></span>
                     <span>dev server</span>
                     <span>·</span>
-                    <span class="server-link">${window.location.hostname}:${this._ports[0].hostPort}</span>
+                    <span class="server-link">${this._appUrl(this._ports[0]).replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
                   </div>
                   <span class="server-bar-icon">${iconExternal}</span>
                 </a>

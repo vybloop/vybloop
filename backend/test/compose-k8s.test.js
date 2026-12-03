@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { translateStack, fillImages, stackPodName, KVM_RESOURCE, GPU_RUNTIME_CLASS } from '../src/runtime/k8s/compose.js';
+import { translateStack, fillImages, stackPodName, stackService, KVM_RESOURCE, GPU_RUNTIME_CLASS } from '../src/runtime/k8s/compose.js';
+import { appUrls } from '../src/app-urls.js';
 
 // Synthetic models in the shape `docker compose config --format json` emits
 // (normalized: absolute paths, long-form ports and volumes, null command).
@@ -220,4 +221,35 @@ test('long project ids give valid, distinct pod names', () => {
   assert.ok(a.length <= 63 && b.length <= 63);
   assert.notEqual(a, b);
   assert.match(a, /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
+});
+
+test('a stack gets a Service for its published ports; host ports can be turned off', () => {
+  const m = model({
+    web: svc({ ports: [port(24001, 8080)] }),
+    api: svc({ ports: [port(24002, 3000)] }),
+    db: svc({ image: 'postgres:16', build: undefined }),
+  });
+  const withHost = translateStack(m, ctx());
+  const service = stackService(withHost.pod);
+  assert.equal(service.metadata.name, 'stack-demo');
+  assert.equal(service.metadata.labels['loop.published'], 'dev');
+  assert.deepEqual(service.spec.selector, withHost.pod.metadata.labels);
+  assert.deepEqual(service.spec.ports.map(p => [p.name, p.port, p.targetPort]), [['p8080-tcp', 8080, 8080], ['p3000-tcp', 3000, 3000]]);
+
+  const noHost = translateStack(m, ctx({ hostPorts: false }));
+  const ports = noHost.pod.spec.containers.flatMap(c => c.ports || []);
+  assert.deepEqual(ports, [{ containerPort: 8080, protocol: 'TCP' }, { containerPort: 3000, protocol: 'TCP' }]);
+  assert.deepEqual(stackService(noHost.pod).spec.ports, service.spec.ports);
+
+  // Nothing published, or host networking: no Service.
+  assert.equal(stackService(translateStack(model({ db: svc({ image: 'postgres:16', build: undefined }) }), ctx()).pod), null);
+});
+
+test('app URLs come from the template when one is set', () => {
+  const ports = [{ containerPort: 8080, protocol: 'tcp', hostPort: 24001 }, { containerPort: 3000, protocol: 'tcp' }];
+  assert.deepEqual(appUrls('demo', ports, { template: '' }), ports);
+  assert.deepEqual(appUrls('demo--feat', ports, { template: 'https://{kind}-{project}.apps.test' }).map(p => p.url),
+    ['https://dev-demo--feat.apps.test', undefined]);
+  assert.deepEqual(appUrls('demo', ports, { template: 'https://{project}-{port}.apps.test' }).map(p => p.url),
+    ['https://demo-8080.apps.test', 'https://demo-3000.apps.test']);
 });

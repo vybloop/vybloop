@@ -16,5 +16,8 @@ export async function stackPlan(projectId, repoPath, caps) {
     registry: instance.registry,
     caps,
     hostNetwork: getHostNetwork(projectId),
+    // LOOP_HOST_PORTS=0: published ports are reached through the stack's
+    // Service only (something else routes to it), not bound on the node.
+    hostPorts: process.env.LOOP_HOST_PORTS !== '0',
   });
 }

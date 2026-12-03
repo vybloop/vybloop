@@ -8,7 +8,7 @@ import { dirname, join } from 'path';
 import { connect } from 'net';
 import { getHostPort, getHostNetwork, getProjects } from '../../data.js';
 import { kubectl, getOrNull, spawnKubectl } from './kubectl.js';
-import { fillImages, stackPodName, isTranslateError } from './compose.js';
+import { fillImages, stackPodName, stackService, isTranslateError } from './compose.js';
 import { stackPlan } from './stack-plan.js';
 import { capabilities } from './sessions.js';
 import { BUILDKIT_ADDR } from './sandbox.js';
@@ -166,6 +166,7 @@ export async function stackUp(id, repoPath, buf) {
     await prepareStackUp(id);
     await kubectl(['create', '-f', '-'], { input: fillImages(plan.pod, built) });
     const logsSince = new Date().toISOString();
+    await publishStack(id, plan.pod, buf);
 
     // Wait for every container to have started (or the pod to fail), with a
     // heartbeat whenever that takes a while.
@@ -219,6 +220,21 @@ export async function cancelStackUp(id, buf) {
 
 export async function stackDown(id) {
   await kubectl(['delete', 'pod', stackPodName(id), '--ignore-not-found', '--wait=true', '--grace-period=3'], { timeout: 120_000 });
+  await kubectl(['delete', 'service', stackPodName(id), '--ignore-not-found'])
+    .catch(err => console.error(`[stack] ${id}: deleting the Service failed:`, err.message));
+}
+
+// Create (or update) the stack's Service, or remove a stale one when it now
+// publishes nothing. Not fatal: with host ports on, the app is reachable
+// without it (and an instance whose RBAC predates Services can't create it).
+async function publishStack(id, pod, buf) {
+  const svc = stackService(pod);
+  try {
+    if (svc) await kubectl(['apply', '-f', '-'], { input: JSON.stringify(svc) });
+    else await kubectl(['delete', 'service', stackPodName(id), '--ignore-not-found']);
+  } catch (err) {
+    buf.add(`[loop] Note: could not ${svc ? 'create' : 'remove'} the stack's Service (${err.message.split('\n')[0]})`);
+  }
 }
 
 function isListening(port, timeoutMs = 1000) {
@@ -242,8 +258,11 @@ export async function stackPorts(id) {
     return hostPort && await isListening(hostPort) ? [{ containerPort: hostPort, protocol: 'tcp', hostPort }] : [];
   }
   return p.spec.containers.flatMap(c => (c.ports || [])
-    .filter(port => port.hostPort)
-    .map(port => ({ containerPort: port.containerPort, protocol: (port.protocol || 'TCP').toLowerCase(), hostPort: port.hostPort })));
+    .map(port => ({
+      containerPort: port.containerPort,
+      protocol: (port.protocol || 'TCP').toLowerCase(),
+      ...(port.hostPort ? { hostPort: port.hostPort } : {}),
+    })));
 }
 
 export async function stackRunning(id) {

@@ -295,12 +295,15 @@ export function translateStack(model, ctx) {
         continue;
       }
       if (String(p.published).includes('-')) fail(`${where}: port ranges (${p.published}) are not supported`);
+      // Every published port is listed (the stack's Service exposes it); it
+      // also binds the host port unless host ports are off (ctx.hostPorts).
+      const bindHost = !hostNetwork && ctx.hostPorts !== false;
       c.ports ??= [];
       c.ports.push({
         containerPort: p.target,
-        ...(hostNetwork ? {} : { hostPort: Number(p.published) }),
+        ...(bindHost ? { hostPort: Number(p.published) } : {}),
         protocol: (p.protocol || 'tcp').toUpperCase(),
-        ...(p.host_ip && !hostNetwork ? { hostIP: p.host_ip } : {}),
+        ...(p.host_ip && bindHost ? { hostIP: p.host_ip } : {}),
       });
     }
 
@@ -449,6 +452,30 @@ export function translateStack(model, ctx) {
     },
     volumes: [...volumes.values()].filter(v => v.hostPath?.type === 'DirectoryOrCreate').map(v => v.hostPath.path),
     warnings,
+  };
+}
+
+// The Service in front of a stack pod: one port per published port, labelled
+// so whatever routes apps to hostnames can find it (`loop.published` says
+// which kind of stack it is). null for a host-network pod or one that
+// publishes nothing.
+export function stackService(pod, { kind = 'dev' } = {}) {
+  if (pod.spec.hostNetwork) return null;
+  const ports = pod.spec.containers.flatMap(c => c.ports || []).map(p => ({
+    name: `p${p.containerPort}-${p.protocol.toLowerCase()}`,
+    port: p.containerPort,
+    targetPort: p.containerPort,
+    protocol: p.protocol,
+  }));
+  if (!ports.length) return null;
+  return {
+    apiVersion: 'v1',
+    kind: 'Service',
+    metadata: {
+      name: pod.metadata.name,
+      labels: { ...pod.metadata.labels, 'loop.published': kind },
+    },
+    spec: { selector: pod.metadata.labels, ports },
   };
 }
 

@@ -79,6 +79,7 @@ import { startCredentialBroker } from './git-credential-broker.js';
 import { getGithubStatus, createRepo, listRepoTargets, getCredentialForOwner } from './git-auth.js';
 import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
 import { installSandboxClient } from './sandbox-client.js';
+import { appUrls } from './app-urls.js';
 import { idleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer } from './log-manager.js';
 
@@ -94,7 +95,7 @@ async function publishPorts(projectId, repoPath, { attempts = 20, intervalMs = 1
   for (let i = 0; i < attempts; i++) {
     let ports = [];
     try {
-      ports = await runtime.stackPorts(projectId, repoPath);
+      ports = appUrls(projectId, await runtime.stackPorts(projectId, repoPath));
     } catch (e) {
       console.error(`[compose] port detection failed for ${projectId}:`, e.message);
       if (!reportedError) buf.add(`[loop] Port detection failed: ${e.message}`);
@@ -106,7 +107,7 @@ async function publishPorts(projectId, repoPath, { attempts = 20, intervalMs = 1
       broadcastPorts(projectId, ports);
     }
     if (ports.length > 0) {
-      buf.add(`[loop] Published ports: ${ports.map((p) => `${p.hostPort}->${p.containerPort}/${p.protocol}`).join(', ')}`);
+      buf.add(`[loop] Published ports: ${ports.map((p) => `${p.url || p.hostPort || '-'}->${p.containerPort}/${p.protocol}`).join(', ')}`);
       return ports;
     }
     // Stop polling if the stack went away (stopped, or the build died).
@@ -114,7 +115,7 @@ async function publishPorts(projectId, repoPath, { attempts = 20, intervalMs = 1
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   // Giving up leaves the UI on "starting…" with no other signal, so explain it here.
-  buf.add(`[loop] No published host ports found after ${Math.round((attempts * intervalMs) / 1000)}s, so the UI will stay on "starting…". A service must publish "\${HOST_PORT}:<port>" (or, with network_mode: host, listen on port \${HOST_PORT} itself, currently ${getHostPort(projectId)}). Container states:`);
+  buf.add(`[loop] No published ports found after ${Math.round((attempts * intervalMs) / 1000)}s, so the UI will stay on "starting…". A service must publish "\${HOST_PORT}:<port>" (or, with network_mode: host, listen on port \${HOST_PORT} itself, currently ${getHostPort(projectId)}). Container states:`);
   await runtime.logStackState(projectId, buf);
   return [];
 }
@@ -383,7 +384,7 @@ app.get('/api/projects/:id/ports', async (req, res) => {
   const project = await getProject(req.params.id);
   if (!project) return res.status(404).json({ error: 'not found' });
   try {
-    res.json(await runtime.stackPorts(req.params.id, `/data/${req.params.id}/git`));
+    res.json(appUrls(req.params.id, await runtime.stackPorts(req.params.id, `/data/${req.params.id}/git`)));
   } catch {
     res.json([]);
   }
