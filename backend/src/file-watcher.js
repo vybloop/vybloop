@@ -4,6 +4,7 @@ import { createGitignoreMatcher } from './gitignore.js';
 import { getChanges, getFileTree, getHasCompose, getRemoteStatus } from './data.js';
 
 const GIT_DIR_RE = /(^|[\/\\])\.git([\/\\]|$)/;
+const LOCAL_WATCH = process.env.LOOP_WATCH_WORKSPACE !== '0';
 const watchers = new Map();
 const runStartTimes = new Map(); // projectId -> start timestamp (ms)
 const staleProjects = new Set(); // projects with file changes since run started
@@ -23,6 +24,10 @@ class ProjectWatcher {
   }
 
   _start() {
+    // With LOOP_WATCH_WORKSPACE=0, Loop doesn't watch repos itself and relies on
+    // the sandboxes' reports (notifyWorkspaceChanged). For setups where its own
+    // watches can't see the sandboxes' writes, e.g. both under gVisor.
+    if (!LOCAL_WATCH) return;
     const repoPath = `/data/${this.projectId}/git`;
     this._gitignore = createGitignoreMatcher(repoPath);
     this._watchWorktree(repoPath);
@@ -147,6 +152,18 @@ class ProjectWatcher {
       watchers.delete(this.projectId);
     }
   }
+}
+
+// A sandbox reported a change under its /project (sandbox API, from the
+// watcher in the session pod). `git` means only git's own state moved (a
+// commit, checkout, fetch), which doesn't make a running stack stale. Without
+// connected clients there's nothing to refresh: the next page load reads the
+// current state anyway.
+export function notifyWorkspaceChanged(projectId, { git = false } = {}) {
+  const watcher = watchers.get(projectId);
+  if (!watcher || watcher.clients.size === 0) return;
+  if (!git) watcher._worktreeChanged = true;
+  watcher._schedule();
 }
 
 function sendEvent(res, event, data) {

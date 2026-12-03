@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { dirname, join, extname } from 'path';
 import { existsSync } from 'fs';
 import { TerminalSession, DirectSession } from './terminal-session.js';
-import { sessionSpec, installCodexConfig } from './agent-cli.js';
+import { sessionSpec, installCodexConfig, setSandboxApi } from './agent-cli.js';
 import { agentsReady, ensureAgents, updateAgents } from './agent-toolchain.js';
 import { runtime } from './runtime/index.js';
 import { stackPlan } from './runtime/k8s/stack-plan.js';
@@ -66,14 +66,16 @@ import {
   AGENT_CLIS,
 } from './data.js';
 import { listTemplates } from './templates.js';
-import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone, broadcastSharedFile, setAgentBusy, isAgentBusy, noteAgentOutput, notifyProjectStarted, notifyProjectStopped, isProjectStale, destroyWatcher } from './file-watcher.js';
+import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone, broadcastSharedFile, setAgentBusy, isAgentBusy, noteAgentOutput, notifyProjectStarted, notifyProjectStopped, isProjectStale, destroyWatcher, notifyWorkspaceChanged } from './file-watcher.js';
 import { startIpcServer } from './ipc-server.js';
 import {
-  installShareTool, recordSharedFile, listSharedFiles, getSharedFile,
+  installShareTool, recordSharedFile, storeSharedFile, listSharedFiles, getSharedFile,
   deleteSharedFile, clearSharedFiles, sharedImageMime,
 } from './shared-files.js';
 import { startCredentialBroker } from './git-credential-broker.js';
-import { getGithubStatus, createRepo, listRepoTargets } from './git-auth.js';
+import { getGithubStatus, createRepo, listRepoTargets, getCredentialForOwner } from './git-auth.js';
+import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
+import { installSandboxClient } from './sandbox-client.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer } from './log-manager.js';
 
 // Publish a project's port mappings to connected clients. Starting a stack
@@ -131,6 +133,33 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 const app = express();
+
+// The sandbox API (sandbox-api.js): what sandboxes call, authenticated by
+// their project's token. Mounted ahead of everything else; it parses its own
+// bodies (shared files arrive as raw uploads).
+const sandboxKey = loadKey(process.env.LOOP_SANDBOX_API_KEY_PATH || '/data/.sandbox-api.key');
+setSandboxApi({
+  url: runtime.sandboxApiUrl(process.env.PORT || 9876),
+  tokenFor: projectId => tokenFor(sandboxKey, projectId),
+});
+app.use(API_PREFIX, sandboxApiRouter({
+  key: sandboxKey,
+  onEvent: (projectId, event) => {
+    if (event === 'agent-done') broadcastAgentDone(projectId);
+    if (event === 'agent-start') setAgentBusy(projectId, true);
+  },
+  storeFile: async (projectId, body, meta) => {
+    const entry = await storeSharedFile(projectId, body, meta);
+    if (entry) broadcastSharedFile(projectId, entry);
+    return entry;
+  },
+  // Same answer as the socket broker gives: the instance's GitHub access for
+  // that owner. The token only proves the caller is one of this instance's
+  // sandboxes; an instance belongs to one user, whose repos they all work on.
+  getCredential: (projectId, { owner }) => getCredentialForOwner(owner),
+  onWorkspaceChanged: (projectId, { git }) => notifyWorkspaceChanged(projectId, { git }),
+}));
+
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
@@ -1112,9 +1141,10 @@ startIpcServer((msg) => {
 });
 
 try {
+  installSandboxClient();
   installShareTool();
 } catch (err) {
-  console.error('[shared-files] failed to install share tool:', err.message);
+  console.error('[sandbox-api] failed to install the sandbox scripts:', err.message);
 }
 
 try {

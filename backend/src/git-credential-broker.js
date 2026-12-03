@@ -1,13 +1,15 @@
 // Git credential broker. Git operations (in the outer backend AND inside the
 // claude-inner agent/shell containers) authenticate to GitHub via a credential
-// helper instead of a token baked into the remote URL. The helper asks this
-// broker — over a unix socket in the shared /claudeconfig mount — for fresh
-// credentials per request, so short-lived GitHub App installation tokens are
-// always current. Mirrors the IPC pattern in ipc-server.js.
+// helper instead of a token baked into the remote URL. The helper asks for
+// fresh credentials per request, so short-lived GitHub App installation tokens
+// are always current. Sandboxes ask through the sandbox API (sandbox-api.js,
+// which scopes the answer to their project); Loop's own git, and sandboxes
+// started by an older Loop, ask this broker over a Unix socket in /claudeconfig.
 import { createServer } from 'net';
 import { writeFileSync, chmodSync, unlinkSync, existsSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { getCredentialForOwner } from './git-auth.js';
+import { API_CLIENT_PATH } from './sandbox-client.js';
 
 const SOCKET_PATH = '/claudeconfig/loop-git-credential.sock';
 const HELPER_PATH = '/claudeconfig/loop-git-credential.js';
@@ -17,9 +19,16 @@ export const GIT_CONFIG_PATH = '/claudeconfig/gitconfig';
 
 // Node credential helper. Reads git's key=value request on stdin, derives the
 // repo owner from the path, and relays a credential lookup over the socket.
+// In a sandbox with the sandbox API's env it hands over to loop-api.js; Loop's
+// own process (and sandboxes started by an older Loop) use the socket.
 const HELPER_SCRIPT = `#!/usr/bin/env node
 const net = require('net');
 if (process.argv[2] !== 'get') process.exit(0); // only handle credential lookups
+if (process.env.LOOP_API_URL && process.env.LOOP_SANDBOX_TOKEN) {
+  const r = require('child_process').spawnSync(process.execPath, ['${API_CLIENT_PATH}', 'git-credential', 'get'],
+    { stdio: 'inherit' });
+  process.exit(r.status || 0);
+}
 let input = '';
 process.stdin.on('data', d => { input += d; });
 process.stdin.on('end', () => {

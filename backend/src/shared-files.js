@@ -1,17 +1,22 @@
 // Files shared by an inner `claude-inner` agent into the web UI — screenshots,
 // build artifacts, whole app bundles (a directory is archived on the way in).
 //
-// The agent has no network access to the backend, but `/claudeconfig` is mounted
-// into both the outer container and every inner container (see ipc-server.js), so
-// it doubles as the drop box: the share tool copies the file under
-// `/claudeconfig/shared-files/<projectId>/` and pings the IPC socket. The
+// The share tool uploads the file over the sandbox API (sandbox-api.js), and
+// storeSharedFile() writes it under `/claudeconfig/shared-files/<projectId>/`.
+// Sandboxes started by an older Loop still copy the file there themselves
+// (/claudeconfig is mounted into them) and ping the legacy IPC socket. The
 // backend owns the metadata index so the tool script can stay dumb.
 import {
   mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, renameSync,
 } from 'fs';
 import { join, basename, extname } from 'path';
+import { createWriteStream, unlinkSync } from 'fs';
+import { pipeline } from 'stream/promises';
+import { Transform } from 'stream';
+import { API_CLIENT_PATH, HAS_API_SH } from './sandbox-client.js';
 
-const ROOT = '/claudeconfig/shared-files';
+// Overridable for tests, like LOOP_DB_PATH.
+const ROOT = process.env.LOOP_SHARED_FILES_ROOT || '/claudeconfig/shared-files';
 // Where the store lived when it only held images; moved over on startup.
 const LEGACY_ROOT = '/claudeconfig/shared-images';
 const TOOL_PATH = '/claudeconfig/loop-share.sh';
@@ -30,7 +35,15 @@ export function installShareTool() {
     try { renameSync(LEGACY_ROOT, ROOT); } catch {}
   }
   mkdirSync(ROOT, { recursive: true });
-  writeFileSync(TOOL_PATH, `#!/bin/sh
+  writeFileSync(TOOL_PATH, shareToolScript(), { mode: 0o755 });
+  writeFileSync(LEGACY_TOOL_PATH, `#!/bin/sh
+exec sh ${TOOL_PATH} "$@"
+`, { mode: 0o755 });
+}
+
+// The share tool's text (exported for tests).
+export function shareToolScript() {
+  return `#!/bin/sh
 # Share a file or directory with the Loop web UI: loop-share <path> [caption...]
 # A directory is archived (zip, or tar.gz when zip is missing) before sharing.
 set -e
@@ -39,6 +52,32 @@ if [ -z "$src" ]; then echo "usage: loop-share <file-or-directory> [caption...]"
 if [ ! -e "$src" ]; then echo "loop-share: no such file or directory: $src" >&2; exit 1; fi
 shift
 caption="$*"
+# Upload over the sandbox API when this sandbox has it (sandbox-client.js).
+if ${HAS_API_SH}; then
+  tmp="\$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  if [ -d "$src" ]; then
+    src="\$(cd "$src" && pwd)"
+    parent="\$(dirname "$src")"
+    base="\$(basename "$src")"
+    if command -v zip >/dev/null 2>&1; then
+      name="$base.zip"
+      (cd "$parent" && zip -qry - "$base") > "$tmp/upload"
+    else
+      name="$base.tar.gz"
+      tar -czf "$tmp/upload" -C "$parent" "$base"
+    fi
+    upload="$tmp/upload"
+  else
+    name="\$(basename "$src")"
+    upload="$src"
+  fi
+  node ${API_CLIENT_PATH} share "$upload" "$name" "$caption"
+  echo "Shared \$name with the Loop UI."
+  exit 0
+fi
+# Legacy (a sandbox started by an older Loop): drop the file into the shared
+# store and notify over the socket.
 dir="${ROOT}/\${LOOP_PROJECT_ID}"
 mkdir -p "$dir"
 stamp="\$(date +%s%N)"
@@ -80,10 +119,7 @@ const client = net.createConnection('/claudeconfig/loop-events.sock', function (
 client.on('error', function () {});
 "
 echo "Shared \$name with the Loop UI."
-`, { mode: 0o755 });
-  writeFileSync(LEGACY_TOOL_PATH, `#!/bin/sh
-exec sh ${TOOL_PATH} "$@"
-`, { mode: 0o755 });
+`;
 }
 
 function projectDir(projectId) {
@@ -161,6 +197,37 @@ export function recordSharedFile({ projectId, file, name, caption }) {
   }
   writeIndex(projectId, entries);
   return entry;
+}
+
+// Store a file uploaded over the sandbox API (`readable` is the request body,
+// `size` its declared length) and record it. The stored name is generated
+// (`<timestamp>[.<ext>]`, ext from the shared name); the shared name is only
+// kept for display and downloads.
+export async function storeSharedFile(projectId, readable, { name, caption, size }) {
+  if (!projectId) return null;
+  const ext = extname(basename(name)).slice(1).replace(/[^A-Za-z0-9]/g, '').slice(0, 16);
+  const stamp = `${Date.now()}${String(process.hrtime.bigint() % 1000000n).padStart(6, '0')}`;
+  const file = safeFile(`${stamp}${ext ? `.${ext}` : ''}`);
+  mkdirSync(projectDir(projectId), { recursive: true });
+  const full = join(projectDir(projectId), file);
+  const part = `${full}.part`;
+  let seen = 0;
+  // Never write more than was declared, whatever the client sends.
+  const limit = new Transform({
+    transform(chunk, _enc, done) {
+      seen += chunk.length;
+      done(seen > size ? new Error('upload larger than declared') : null, chunk);
+    },
+  });
+  try {
+    await pipeline(readable, limit, createWriteStream(part));
+    if (seen !== size) throw new Error(`upload incomplete (${seen} of ${size} bytes)`);
+    renameSync(part, full);
+  } catch (err) {
+    try { unlinkSync(part); } catch {}
+    throw err;
+  }
+  return recordSharedFile({ projectId, file, name, caption });
 }
 
 // Newest first.

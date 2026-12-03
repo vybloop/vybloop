@@ -22,6 +22,11 @@ spec:
     # couldn't reach the app it's working on.
     - to:
         - podSelector: {}
+    # Loop itself (its sandbox API), when it runs on the pod network rather than
+    # the host's.
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: loop-__INSTANCE__ } }
+          podSelector: { matchLabels: { app: loop } }
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
           podSelector: { matchLabels: { k8s-app: kube-dns } }

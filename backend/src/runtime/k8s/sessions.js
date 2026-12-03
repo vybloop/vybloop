@@ -6,7 +6,7 @@
 // (destroySessions: restart, CLI switch, project deletion).
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { getOrNull, deletePods, selector } from './kubectl.js';
+import { kubectl, getOrNull, deletePods, selector } from './kubectl.js';
 import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, hostRepoPath } from './instance.js';
@@ -33,6 +33,32 @@ const sessionLabels = (projectId, type) => ({
   'loop.session': type,
 });
 
+// The Secret holding a session's secretEnv (the sandbox API token), so the
+// values never appear in the pod spec. Named after the pod, labelled like it,
+// deleted with it (destroySessions).
+export function sessionSecretName(projectId, type) {
+  return `${sessionPodName(projectId, type)}-env`;
+}
+
+export function sessionSecret({ projectId, type, spec }) {
+  return {
+    apiVersion: 'v1',
+    kind: 'Secret',
+    metadata: { name: sessionSecretName(projectId, type), labels: sessionLabels(projectId, type) },
+    type: 'Opaque',
+    stringData: Object.fromEntries(Object.entries(spec.secretEnv || {}).map(([k, v]) => [k, String(v)])),
+  };
+}
+
+// The watcher sidecar's command: the spec's argv, unless the image has no
+// node (a project's sandbox fragment could remove it), in which case it idles
+// instead of crash-looping, since a native sidecar that never starts would
+// hold the whole pod back.
+function watcherCommand(argv) {
+  const quoted = argv.map(a => `'${String(a).replace(/'/g, `'\\''`)}'`).join(' ');
+  return ['sh', '-c', `command -v node >/dev/null 2>&1 && exec ${quoted}; echo "loop-watch: no node in this image; workspace changes are not reported" >&2; exec sleep infinity`];
+}
+
 // The pod for a session spec (agent-cli.js sessionSpec), with `image` as given.
 export function sessionPod({ projectId, type, spec, image }) {
   const env = [
@@ -40,7 +66,26 @@ export function sessionPod({ projectId, type, spec, image }) {
     ...spec.passEnv.map(name => ({
       name, valueFrom: { secretKeyRef: { name: AGENT_ENV_SECRET, key: name, optional: true } },
     })),
+    ...Object.keys(spec.secretEnv || {}).map(name => ({
+      name, valueFrom: { secretKeyRef: { name: sessionSecretName(projectId, type), key: name } },
+    })),
   ];
+  const mounts = [
+    { name: 'project', mountPath: '/project' },
+    { name: 'claudeconfig', mountPath: '/claudeconfig' },
+    { name: 'agents', mountPath: '/opt/loop', readOnly: true },
+  ];
+  // A native sidecar (an init container that keeps running): starts before the
+  // main container, and the pod still ends when the main process exits.
+  const initContainers = spec.watcher ? [{
+    name: 'watch',
+    image,
+    restartPolicy: 'Always',
+    command: watcherCommand(spec.watcher.argv),
+    workingDir: '/project',
+    env,
+    volumeMounts: mounts,
+  }] : [];
   const limits = {};
   if (caps.kvm) limits[KVM_RESOURCE] = 1;
   // Every sandbox sees every GPU, as with Docker's `--gpus all` (see
@@ -81,12 +126,9 @@ export function sessionPod({ projectId, type, spec, image }) {
         stdin: true,
         env,
         ...(Object.keys(limits).length ? { resources: { limits } } : {}),
-        volumeMounts: [
-          { name: 'project', mountPath: '/project' },
-          { name: 'claudeconfig', mountPath: '/claudeconfig' },
-          { name: 'agents', mountPath: '/opt/loop', readOnly: true },
-        ],
+        volumeMounts: mounts,
       }],
+      ...(initContainers.length ? { initContainers } : {}),
       volumes: [
         { name: 'project', hostPath: { path: hostRepoPath(projectId), type: 'Directory' } },
         { name: 'claudeconfig', hostPath: { path: `${instance.hostStateRoot}/claudeconfig`, type: 'Directory' } },
@@ -163,6 +205,12 @@ export async function sessionCommand({ projectId, type, repoPath, spec }) {
   const running = existing && !existing.metadata.deletionTimestamp && ['Pending', 'Running'].includes(existing.status?.phase);
   const sandbox = running ? { image: existing.metadata.annotations?.['loop.image'] } : await prepareSandbox(repoPath);
 
+  // The token Secret must exist before the pod is created. Applying it again
+  // for a running pod is a no-op: the token is derived, so it's the same.
+  if (Object.keys(spec.secretEnv || {}).length) {
+    await kubectl(['apply', '-f', '-'], { input: JSON.stringify(sessionSecret({ projectId, type, spec })) });
+  }
+
   mkdirSync(SESSION_DIR, { recursive: true });
   const manifest = join(SESSION_DIR, `${name}.json`);
   writeFileSync(manifest, JSON.stringify(sessionPod({ projectId, type, spec, image: '__LOOP_SANDBOX_IMAGE__' })));
@@ -181,10 +229,14 @@ export async function sessionCommand({ projectId, type, repoPath, spec }) {
 // Delete session pods (all of this instance's, a project's, or one type). The
 // PTYs attached to them were already destroyed by the caller.
 export async function destroySessions({ projectId, type } = {}) {
-  await deletePods(selector({
+  const sel = selector({
     'loop.instance': instance.name,
     'loop.kind': 'session',
     ...(projectId ? { 'loop.project': projectId } : {}),
     ...(type ? { 'loop.session': type } : {}),
-  }));
+  });
+  await deletePods(sel);
+  // Their token Secrets. A session started again gets its Secret re-applied.
+  await kubectl(['delete', 'secrets', '-l', sel, '--ignore-not-found', '--wait=false'])
+    .catch(err => console.error('[sessions] deleting session secrets failed:', err.message));
 }

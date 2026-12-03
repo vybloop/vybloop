@@ -1,5 +1,6 @@
 # Loop's ServiceAccount: full control of pods in its own work namespace (guarded
-# by the admission policy in policy.yaml), the policy ConfigMap there, and
+# by the admission policy in policy.yaml), the session token Secrets there, the
+# policy ConfigMap there, and
 # read-only access to nodes (to see which device plugins exist). Nothing else.
 apiVersion: v1
 kind: ServiceAccount
@@ -26,6 +27,10 @@ rules:
     resources: [configmaps]
     resourceNames: [loop-policy]
     verbs: [get, update, patch]
+  # Each session's sandbox API token, in a Secret next to its pod.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

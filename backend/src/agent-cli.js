@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'fs';
 import { getTimezone, getAgentCli } from './data.js';
+import { WATCHER_PATH } from './sandbox-client.js';
 
 // CODEX_HOME lives under /claudeconfig — the same mount Claude Code's config
 // uses — so a `codex login` inside one throwaway agent container survives into
@@ -43,6 +44,33 @@ export function agentInstructions(caps = {}) {
 // here too makes every other tool that consults $EDITOR/$VISUAL agree.
 const EDITOR_ENV = { EDITOR: 'nano', VISUAL: 'nano' };
 
+// How sandboxes reach the sandbox API (sandbox-api.js): its URL as seen from
+// a sandbox, and the token function. Set once at startup (server.js).
+let sandboxApi = null;
+export function setSandboxApi(api) { sandboxApi = api; }
+
+// What every session (agent or shell) gets for the sandbox API: the URL as
+// plain env, the token as a secret value, and the workspace watcher.
+function apiParts(projectId) {
+  if (!sandboxApi) return {};
+  return {
+    env: { LOOP_API_URL: sandboxApi.url },
+    secretEnv: { LOOP_SANDBOX_TOKEN: sandboxApi.tokenFor(projectId) },
+    watcher: { argv: ['node', WATCHER_PATH, '/project'] },
+  };
+}
+
+// A spec with the sandbox API parts merged in.
+function withApi(projectId, spec) {
+  const api = apiParts(projectId);
+  return {
+    ...spec,
+    env: { ...spec.env, ...api.env },
+    secretEnv: { ...api.secretEnv },
+    ...(api.watcher ? { watcher: api.watcher } : {}),
+  };
+}
+
 // Env every agent container gets, whichever CLI runs in it.
 function commonEnv(projectId) {
   return {
@@ -57,9 +85,14 @@ function commonEnv(projectId) {
 
 // What runs in each sandbox session, independent of the runtime that runs it
 // (runtime/k8s/sessions.js turns this into a pod):
-//   argv     the command, run in /project with the repo mounted there
-//   env      variables set to fixed values
-//   passEnv  variables passed through from the backend's own environment
+//   argv       the command, run in /project with the repo mounted there
+//   env        variables set to fixed values
+//   passEnv    variables passed through from the backend's own environment
+//   secretEnv  variables whose values must not appear in the sandbox's
+//              definition (the sandbox API token); the runtime delivers them
+//              privately
+//   watcher    { argv }: a companion process, next to the main one and with
+//              the same mounts and env, that reports workspace changes
 // Every sandbox also mounts /claudeconfig and the agent CLIs at /opt/loop, runs
 // under an init (so orphaned children are reaped) and gets KVM when available.
 const AGENT_SPECS = {
@@ -92,13 +125,13 @@ const AGENT_SPECS = {
 // choice, else the global default), resolved per session start, so two
 // workstreams of the same project can run different CLIs.
 export function sessionSpec(type, projectId, caps = {}) {
-  if (type === 'agent') return AGENT_SPECS[getAgentCli(projectId)](projectId, caps);
+  if (type === 'agent') return withApi(projectId, AGENT_SPECS[getAgentCli(projectId)](projectId, caps));
   if (type === 'shell') {
-    return {
-      env: { GIT_CONFIG_GLOBAL: '/claudeconfig/gitconfig', TZ: getTimezone(), ...EDITOR_ENV },
+    return withApi(projectId, {
+      env: { GIT_CONFIG_GLOBAL: '/claudeconfig/gitconfig', TZ: getTimezone(), ...EDITOR_ENV, LOOP_PROJECT_ID: projectId },
       passEnv: [],
       argv: ['bash'],
-    };
+    });
   }
   return null;
 }

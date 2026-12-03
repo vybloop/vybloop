@@ -14,6 +14,8 @@
 //   destroySessions({ projectId, type }) — after the PTYs are destroyed, remove
 //       anything that outlives them. Either field may be omitted (= all).
 //   describeSandbox(repoPath) -> { image, built, layers, error, warnings }
+//   sandboxApiUrl(port) -> the sandbox API's base URL (sandbox-api.js) as a
+//       sandbox reaches it, Loop serving on `port`
 // App stacks (the repo's compose file)
 //   prepareStackUp(id); stackUp(id, repoPath, buf) -> logs-since timestamp
 //   cancelStackUp(id, buf); stackDown(id, repoPath)

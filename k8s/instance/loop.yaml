@@ -34,6 +34,7 @@ spec:
           env:
             - { name: PORT, value: "__PORT__" }
             - { name: LOOP_INSTANCE, value: __INSTANCE__ }
+            - { name: LOOP_NAMESPACE, value: loop-__INSTANCE__ }
             - { name: LOOP_WORK_NAMESPACE, value: loop-__INSTANCE__-work }
             - { name: LOOP_HOST_DATA_ROOT, value: __DATA_ROOT__ }
             - { name: LOOP_HOST_STATE_ROOT, value: __STATE_ROOT__ }
@@ -59,3 +60,18 @@ spec:
         - { name: buildkit, hostPath: { path: /run/loop-buildkit, type: Directory } }
         - name: github-app
           secret: { secretName: loop-github-app, optional: true, items: [{ key: pem, path: github-app.pem }] }
+---
+# How sandboxes reach Loop's sandbox API (backend/src/sandbox-api.js):
+# http://loop.loop-__INSTANCE__.svc.cluster.local:__PORT__/sandbox-api/v1.
+# With Loop on the host network its endpoint is the node's address, which the
+# work namespace's egress policy already allows.
+apiVersion: v1
+kind: Service
+metadata:
+  name: loop
+  namespace: loop-__INSTANCE__
+  labels: { app: loop, loop.instance: __INSTANCE__ }
+spec:
+  selector: { app: loop }
+  ports:
+    - { name: http, port: __PORT__, targetPort: __PORT__, protocol: TCP }

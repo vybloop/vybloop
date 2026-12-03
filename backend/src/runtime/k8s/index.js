@@ -8,6 +8,7 @@ import { agentVersions, installAgents } from './agents.js';
 import * as stacks from './stacks.js';
 import * as storage from './storage.js';
 import { KVM_RESOURCE } from './compose.js';
+import { instance } from './instance.js';
 
 // What the node offers, read once at startup: the KVM device plugin's resource
 // says whether KVM is there. GPUs, user namespaces and /dev/kvm's mode can't be
@@ -40,6 +41,12 @@ export default {
   sessionCommand,
   destroySessions,
   describeSandbox,
+  // Through the `loop` Service in Loop's namespace (k8s/instance/loop.yaml),
+  // unless LOOP_SANDBOX_API_URL says otherwise.
+  sandboxApiUrl(port) {
+    return process.env.LOOP_SANDBOX_API_URL
+      || `http://loop.${instance.loopNamespace}.svc.cluster.local:${port}/sandbox-api/v1`;
+  },
   ...stacks,
   ...storage,
   async pruneStorage({ repoPaths, isLiveProject }) {

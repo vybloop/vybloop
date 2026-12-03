@@ -6,6 +6,7 @@ import { join } from 'path';
 
 const dir = mkdtempSync(join(tmpdir(), 'loop-test-'));
 process.env.LOOP_DB_PATH = join(dir, 'projects.json');
+process.env.LOOP_SHARED_FILES_ROOT = join(dir, 'shared-files');
 writeFileSync(process.env.LOOP_DB_PATH, JSON.stringify({
   config: { timezone: 'Europe/Berlin', agentCli: 'claude' },
   projects: [{ id: 'demo', name: 'demo' }, { id: 'cx', name: 'cx', agentCli: 'codex' }],

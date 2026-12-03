@@ -9,6 +9,8 @@ import { basename } from 'path';
 
 export const instance = {
   name: process.env.LOOP_INSTANCE || 'loop',
+  // Loop's own namespace, where the `loop` Service sandboxes reach it through lives.
+  loopNamespace: process.env.LOOP_NAMESPACE || `loop-${process.env.LOOP_INSTANCE || 'loop'}`,
   namespace: process.env.LOOP_WORK_NAMESPACE || `loop-${process.env.LOOP_INSTANCE || 'loop'}-work`,
   hostDataRoot: process.env.LOOP_HOST_DATA_ROOT || '/data',
   hostStateRoot: process.env.LOOP_HOST_STATE_ROOT || '/state',

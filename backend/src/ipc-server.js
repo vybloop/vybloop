@@ -1,13 +1,21 @@
+// Agent hooks (Claude Code's Stop / UserPromptSubmit, Codex's notify) and the
+// legacy Unix socket they used to report on. Sandboxes now report through the
+// sandbox API (sandbox-api.js); the socket stays for sandboxes started by an
+// older Loop, until they restart.
 import { createServer } from 'net';
 import { readFileSync, writeFileSync, chmodSync, unlinkSync, existsSync } from 'fs';
+import { API_CLIENT_PATH, HAS_API_SH } from './sandbox-client.js';
 
 const SOCKET_PATH = '/claudeconfig/loop-events.sock';
 const HOOK_SCRIPT_PATH = '/claudeconfig/loop-notify-done.sh';
 const START_SCRIPT_PATH = '/claudeconfig/loop-notify-start.sh';
 const SETTINGS_PATH = '/claudeconfig/settings.json';
 
-function notifyScript(event) {
+// Over the sandbox API when the sandbox has its env (sandbox-client.js);
+// otherwise (a sandbox started by an older Loop) over the legacy socket.
+export function notifyScript(event) {
   return `#!/bin/sh
+if ${HAS_API_SH}; then exec node ${API_CLIENT_PATH} event ${event}; fi
 node -e "
 const net = require('net');
 const projectId = process.env.LOOP_PROJECT_ID || '';
