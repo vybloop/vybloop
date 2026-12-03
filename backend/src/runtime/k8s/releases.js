@@ -5,7 +5,8 @@
 import { getHostNetwork, getReleasePort, getAppAccess } from '../../data.js';
 import { composeModel } from './compose-config.js';
 import { translateStack, releasePodName, isTranslateError } from './compose.js';
-import { instance, hostDataPath, hostReleaseVolumeRoot } from './instance.js';
+import { instance, storageMount, storageAffinity } from './instance.js';
+import { checkBindMounts } from './stack-plan.js';
 import { capabilities } from './sessions.js';
 import { kubectl, getOrNull } from './kubectl.js';
 import { runStackPod, deletePodAndService, podPorts, podState, setPodAccess } from './stacks.js';
@@ -17,14 +18,19 @@ const ups = new Map(); // id -> { proc, cancelled }
 // dev stack's.
 export async function releasePlan(id, dir, n) {
   const model = await composeModel(dir, id, { HOST_PORT: String(getReleasePort(id)) });
+  // A commit can carry symlinks too.
+  checkBindMounts(model, dir);
   return translateStack(model, {
     projectId: id,
     podName: releasePodName(id),
     stack: 'release',
     instance: instance.name,
     repoPath: dir,
-    hostRepoPath: hostDataPath(dir),
-    volumeRoot: hostReleaseVolumeRoot(id),
+    // Kept apart from the dev stack's, so a release never sees what the agent
+    // did to the dev data.
+    volumeDir: `/state/release-volumes/${id}`,
+    mount: storageMount,
+    ...storageAffinity(),
     registry: instance.registry,
     caps: capabilities(),
     hostNetwork: getHostNetwork(id),

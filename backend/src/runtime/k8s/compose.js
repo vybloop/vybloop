@@ -16,10 +16,13 @@
 // file says or doesn't start, with the reason.
 //
 // Paths: the model's paths are as Loop sees them (`ctx.repoPath`, e.g.
-// /data/<id>/git); hostPath volumes need the host's view (`ctx.hostRepoPath`).
-// Bind mounts never become hostPaths of their own. They are subPaths of the one
-// repo volume, so a symlink an agent plants in the repo can't point a mount
-// outside it: the kubelet refuses a subPath that resolves outside its volume.
+// /data/<id>/git); `ctx.mount` (instance.js storageMounter) turns a Loop path
+// into a pod volume. Bind mounts never become volumes of their own. They are
+// subPaths of the repo's volume, so a symlink an agent plants in the repo
+// can't point a mount outside it: the kubelet refuses a subPath that resolves
+// outside its volume. With host directories that volume is the repo itself;
+// with a storage claim it is the whole claim, so stack-plan.js also refuses
+// bind mounts that resolve outside the repo before the pod is made.
 
 // Keys handled per service. Anything else in a service is an error.
 const SERVICE_KEYS = new Set([
@@ -44,7 +47,7 @@ export const KVM_RESOURCE = 'loop.internal/kvm';
 export const GPU_RUNTIME_CLASS = 'nvidia';
 export const SEED_IMAGE = 'docker.io/library/busybox:1.37';
 
-class TranslateError extends Error {}
+export class TranslateError extends Error {}
 
 const fail = (msg) => { throw new TranslateError(msg); };
 
@@ -170,13 +173,18 @@ const RESTART = { no: 'Never', always: 'Always', 'unless-stopped': 'Always', 'on
 //   projectId     the stack's project id (labels, names)
 //   instance      Loop instance name (labels)
 //   repoPath      the repo as the compose model sees it
-//   hostRepoPath  the same directory on the host
-//   volumeRoot    host directory holding this project's named volumes
+//   repoStoragePath  optional: the repo's Loop storage path, when the model
+//                 was read from elsewhere (default: repoPath)
+//   volumeDir     the Loop path holding this stack's named volumes
+//   mount         (path, name, { create }) -> { volume, subPath } (instance.js)
+//   podName, stack, annotations  optional: name, loop.stack label (dev |
+//                 release), extra annotations
+//   affinity      optional: the pod's affinity
 //   registry      image prefix for built images, e.g. 127.0.0.1:5005/loop/<instance>
 //   caps          { kvm, gpu, gpuCount, userns }
 //   hostNetwork   whether this project may use network_mode: host
 //
-// Returns { builds, pod, volumes, warnings } or throws a TranslateError whose
+// Returns { builds, pod, volumes (Loop paths of the named volumes), warnings } or throws a TranslateError whose
 // message is meant for the user. builds are in dependency order: { service,
 // ref, context, dockerfile, args, target, contexts } with contexts mapping a
 // named build context to { local: dir } or { service: name } (that service's
@@ -207,10 +215,13 @@ export function translateStack(model, ctx) {
   let init = false;
   const hostAliases = [];
 
-  const repoVolume = () => {
-    if (!volumes.has('repo')) volumes.set('repo', { name: 'repo', hostPath: { path: ctx.hostRepoPath, type: 'Directory' } });
-    return 'repo';
+  const namedVolumes = []; // Loop paths of the named volumes (storage.js lists their users)
+  const mountOf = (path, name, opts) => {
+    const { volume, subPath } = ctx.mount(path, name, opts);
+    if (!volumes.has(volume.name)) volumes.set(volume.name, volume);
+    return { name: volume.name, subPath };
   };
+  const join = (a, b) => [a, b].filter(Boolean).join('/');
 
   for (const [service, s] of services) {
     const where = `service "${service}"`;
@@ -310,20 +321,23 @@ export function translateStack(model, ctx) {
     for (const v of s.volumes || []) {
       c.volumeMounts ??= [];
       if (v.type === 'bind') {
-        const subPath = relToRepo(v.source, ctx.repoPath, `${where}: bind mount`);
+        const rel = relToRepo(v.source, ctx.repoPath, `${where}: bind mount`);
+        const repo = mountOf(ctx.repoStoragePath || ctx.repoPath, 'repo');
+        const subPath = join(repo.subPath, rel);
         c.volumeMounts.push({
-          name: repoVolume(), mountPath: v.target, ...(subPath ? { subPath } : {}), ...(v.read_only ? { readOnly: true } : {}),
+          name: repo.name, mountPath: v.target, ...(subPath ? { subPath } : {}), ...(v.read_only ? { readOnly: true } : {}),
         });
       } else if (v.type === 'volume') {
         if (!v.source) fail(`${where}: anonymous volumes (${v.target}) are not supported; name the volume`);
-        const podName = `vol-${containerName(v.source)}`;
-        if (!volumes.has(podName)) {
-          volumes.set(podName, { name: podName, hostPath: { path: `${ctx.volumeRoot}/${v.source}`, type: 'DirectoryOrCreate' } });
-        }
-        c.volumeMounts.push({ name: podName, mountPath: v.target, ...(v.read_only ? { readOnly: true } : {}) });
+        const path = `${ctx.volumeDir}/${v.source}`;
+        const vol = mountOf(path, `vol-${containerName(v.source)}`, { create: true });
+        if (!namedVolumes.includes(path)) namedVolumes.push(path);
+        c.volumeMounts.push({
+          name: vol.name, mountPath: v.target, ...(vol.subPath ? { subPath: vol.subPath } : {}), ...(v.read_only ? { readOnly: true } : {}),
+        });
         // Docker/podman fill a new, empty named volume with what the image has
-        // at the mount point. hostPath doesn't, so an init container does it.
-        if (!v.volume?.nocopy) seeds.push({ service, container: cname, image, volume: podName, target: v.target });
+        // at the mount point. A plain directory doesn't, so an init container does it.
+        if (!v.volume?.nocopy) seeds.push({ service, container: cname, image, volume: vol, target: v.target });
       } else if (v.type === 'tmpfs') {
         const podName = `tmp-${containerName(service)}-${c.volumeMounts.length}`;
         volumes.set(podName, { name: podName, emptyDir: { medium: 'Memory' } });
@@ -416,7 +430,7 @@ export function translateStack(model, ctx) {
     // exactly when Docker would.
     command: ['sh', '-c', 'if [ -z "$(ls -A /loop-volume)" ] && [ -d "/loop-image$1" ]; then cp -a "/loop-image$1/." /loop-volume/; fi', 'seed', seed.target],
     volumeMounts: [
-      { name: seed.volume, mountPath: '/loop-volume' },
+      { name: seed.volume.name, mountPath: '/loop-volume', ...(seed.volume.subPath ? { subPath: seed.volume.subPath } : {}) },
       { name: `img-${seed.container}`, mountPath: '/loop-image', readOnly: true },
     ],
   }));
@@ -440,6 +454,7 @@ export function translateStack(model, ctx) {
     // Containers that don't set NVIDIA_VISIBLE_DEVICES get no GPU from it.
     ...(usesGpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
     ...(hostAliases.length ? { hostAliases } : {}),
+    ...(ctx.affinity ? { affinity: ctx.affinity } : {}),
     ...(initContainers.length ? { initContainers } : {}),
     containers,
     ...(volumes.size ? { volumes: [...volumes.values()] } : {}),
@@ -454,11 +469,16 @@ export function translateStack(model, ctx) {
       metadata: {
         name: ctx.podName || stackPodName(ctx.projectId),
         labels,
-        ...(ctx.annotations ? { annotations: ctx.annotations } : {}),
+        ...(ctx.annotations || namedVolumes.length ? {
+          annotations: {
+            ...ctx.annotations,
+            ...(namedVolumes.length ? { 'loop.volumes': JSON.stringify(namedVolumes) } : {}),
+          },
+        } : {}),
       },
       spec,
     },
-    volumes: [...volumes.values()].filter(v => v.hostPath?.type === 'DirectoryOrCreate').map(v => v.hostPath.path),
+    volumes: namedVolumes,
     warnings,
   };
 }

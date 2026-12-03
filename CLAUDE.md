@@ -301,6 +301,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_HOST_PORTS` | `1` | `0`: published ports aren't bound on the node; apps are reached through their stack's Service (something else routes to it). |
 | `LOOP_APP_URL_TEMPLATE` | — | Each published dev-stack port's URL, instead of `http://<Loop's host>:<host port>`: `{project}`, `{kind}` (`dev`), `{port}` (container port); without `{port}` only the first published port gets one (`app-urls.js`). |
 | `LOOP_RELEASE_URL_TEMPLATE` | — | The same for releases (`{kind}` = `release`). |
+| `LOOP_STORAGE_CLAIM` | — | Keep data and state on this PersistentVolumeClaim instead of host directories (see "Storage on a claim"). |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
 Settings in `.env` reach Loop through the `loop-env` Secret, which `install.sh` writes (not `dev.sh`).
@@ -314,6 +315,17 @@ A release is a project's compose stack built from a **commit** and run apart fro
 - **Release env**: `/data/<id>/release.env` (outside the repo and every sandbox mount), seeded from the dev repo's `.env` on first read, edited in the dialog, applied on the next deploy.
 - **Access** (`GET /api/projects/:id/access`, `PUT …/access/:kind` with `{ public, allowed: [emails] }`, kinds `dev` and `release`): private by default. Loop only records it, as annotations on the app's Service (`loop.app/access`, `loop.app/allowed`), updated at once on a running app; whatever routes hostnames to the Services enforces it. An app reached on a host port isn't protected by it.
 - **UI**: the sidebar shows a release bar under the dev server bar (link when live) and a **Releases…** button for the dialog (status, Deploy/Stop/Start, history with rollback, deploy and app logs, env, access). SSE `release` events carry the summary (`GET /api/projects/:id/release`).
+
+### Storage on a claim — `runtime/k8s/instance.js`
+
+Every pod Loop creates gets its storage from `storageMount()` / `podStorage()` (sessions, the agent installer) or `ctx.mount` (compose translation: stacks and releases), which turn a Loop path (`/data/...`, `/state/...`) into a pod volume. By default each is a hostPath under `LOOP_HOST_DATA_ROOT` / `LOOP_HOST_STATE_ROOT`. With `LOOP_STORAGE_CLAIM=<pvc>`, everything is the one volume `storage` on that claim, with the path as subPath (`data/<id>/git`, `state/claudeconfig`, `state/volumes/<id>/<name>`…), and every pod gets a required pod affinity to Loop's pod (`app=loop`, `loop.instance`), since a ReadWriteOnce volume is attached to one node.
+
+What a deployment in this mode needs (install.sh doesn't do it; it's for a different installer):
+- The claim holds `data/` and `state/`; Loop's container mounts it with subPath `data` at `/data`, `state` at `/state` and `state/claudeconfig` at `/claudeconfig`.
+- Loop and the pods it creates in **one namespace** (a claim can't be mounted from another): `LOOP_NAMESPACE` = `LOOP_WORK_NAMESPACE`. Admission policy should then keep Loop-created pods from referencing Secrets other than `loop-agent-env` and the `sbx-*-env` ones.
+- `LOOP_SANDBOX_API_KEY` from a Secret, so the token key isn't a file on the shared volume.
+
+Bind mounts are subPaths of the repo's volume; the kubelet refuses a subPath that resolves outside its volume, but with a claim that volume is the whole claim. So `checkBindMounts()` (stack-plan.js) also refuses, before the pod is made, any bind mount that resolves outside the repo through a symlink (a commit can carry them too, so releases check as well). Named volumes' Loop paths are on the stack pod's `loop.volumes` annotation, which the Volumes dialog uses to tell which are in use.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 

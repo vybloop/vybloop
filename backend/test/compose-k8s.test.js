@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { translateStack, fillImages, stackPodName, stackService, KVM_RESOURCE, GPU_RUNTIME_CLASS } from '../src/runtime/k8s/compose.js';
 import { appUrls } from '../src/app-urls.js';
+import { storageMounter } from '../src/runtime/k8s/instance.js';
 
 // Synthetic models in the shape `docker compose config --format json` emits
 // (normalized: absolute paths, long-form ports and volumes, null command).
@@ -10,8 +11,8 @@ const ctx = (over = {}) => ({
   projectId: 'demo',
   instance: 'test',
   repoPath: REPO,
-  hostRepoPath: '/srv/loop/data/demo/git',
-  volumeRoot: '/srv/loop/state/volumes/demo',
+  volumeDir: '/state/volumes/demo',
+  mount: storageMounter({ hostDataRoot: '/srv/loop/data', hostStateRoot: '/srv/loop/state' }),
   registry: '127.0.0.1:5005/loop/test',
   caps: { kvm: true, gpu: false, userns: true },
   hostNetwork: false,
@@ -93,7 +94,8 @@ test('named volumes are per-project host directories, seeded from the image', ()
     { name: 'img-os', image: { reference: 'build:os', pullPolicy: 'IfNotPresent' } });
   assert.equal(spec.initContainers.length, 1);
   assert.equal(spec.initContainers[0].command.at(-1), '/data');
-  assert.deepEqual(plan.volumes, ['/srv/loop/state/volumes/demo/disk']);
+  assert.deepEqual(plan.volumes, ['/state/volumes/demo/disk']);
+  assert.equal(plan.pod.metadata.annotations['loop.volumes'], JSON.stringify(['/state/volumes/demo/disk']));
   const filled = fillImages(plan.pod, { os: 'reg/os@sha256:1' });
   assert.equal(filled.spec.volumes.find(v => v.name === 'img-os').image.reference, 'reg/os@sha256:1');
 });
@@ -252,4 +254,36 @@ test('app URLs come from the template when one is set', () => {
     ['https://dev-demo--feat.apps.test', undefined]);
   assert.deepEqual(appUrls('demo', ports, { template: 'https://{project}-{port}.apps.test' }).map(p => p.url),
     ['https://demo-8080.apps.test', 'https://demo-3000.apps.test']);
+});
+
+test('with a storage claim, every mount is a subPath of the one claim volume', () => {
+  const plan = translateStack(model({
+    web: svc({
+      ports: [port(24001, 8080)],
+      volumes: [
+        { type: 'bind', source: `${REPO}/client`, target: '/app/client', bind: {}, read_only: true },
+        { type: 'bind', source: REPO, target: '/src', bind: {} },
+        { type: 'volume', source: 'saves', target: '/app/saves', volume: {} },
+      ],
+    }),
+  }, { volumes: { saves: { name: 'demo_saves' } } }), ctx({
+    mount: storageMounter({ claim: 'loop-data' }),
+    affinity: { podAffinity: { x: 1 } },
+  }));
+  const { spec } = plan.pod;
+  assert.deepEqual(spec.volumes.filter(v => !v.image), [{ name: 'storage', persistentVolumeClaim: { claimName: 'loop-data' } }]);
+  assert.deepEqual(spec.containers[0].volumeMounts, [
+    { name: 'storage', mountPath: '/app/client', subPath: 'data/demo/git/client', readOnly: true },
+    { name: 'storage', mountPath: '/src', subPath: 'data/demo/git' },
+    { name: 'storage', mountPath: '/app/saves', subPath: 'state/volumes/demo/saves' },
+  ]);
+  assert.deepEqual(spec.initContainers[0].volumeMounts[0], { name: 'storage', mountPath: '/loop-volume', subPath: 'state/volumes/demo/saves' });
+  assert.deepEqual(spec.affinity, { podAffinity: { x: 1 } });
+});
+
+test('storage paths outside /data and /state, or with .., are refused', () => {
+  const mount = storageMounter({ claim: 'c' });
+  assert.throws(() => mount('/etc', 'x'), /not a Loop storage path/);
+  assert.throws(() => mount('/data/demo/../../etc', 'x'), /not a Loop storage path/);
+  assert.deepEqual(mount('/state', 'x').subPath, 'state');
 });

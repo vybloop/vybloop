@@ -5,7 +5,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { kubectl, getOrNull } from './kubectl.js';
-import { instance } from './instance.js';
+import { instance, podStorage, storageAffinity } from './instance.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const INSTALL_SCRIPT = join(__dirname, '../../../inner-container/install-agents.sh');
@@ -18,6 +18,8 @@ export async function agentVersions() {
     return null;
   }
 }
+
+const agentStorage = podStorage([{ path: '/state/agents', name: 'agents', mountPath: '/opt/loop', create: true }]);
 
 export async function installAgents() {
   await kubectl(['delete', 'pod', POD, '--ignore-not-found', '--wait=true'], { timeout: 120_000 });
@@ -34,9 +36,10 @@ export async function installAgents() {
           name: 'install',
           image: instance.baseImage,
           command: ['sh', '-c', readFileSync(INSTALL_SCRIPT, 'utf8')],
-          volumeMounts: [{ name: 'agents', mountPath: '/opt/loop' }],
+          volumeMounts: agentStorage.volumeMounts,
         }],
-        volumes: [{ name: 'agents', hostPath: { path: `${instance.hostStateRoot}/agents`, type: 'DirectoryOrCreate' } }],
+        volumes: agentStorage.volumes,
+        ...storageAffinity(),
       },
     },
   });

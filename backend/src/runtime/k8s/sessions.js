@@ -9,7 +9,7 @@ import { join } from 'path';
 import { kubectl, getOrNull, listPods, deletePods, selector } from './kubectl.js';
 import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
-import { instance, hostRepoPath } from './instance.js';
+import { instance, podStorage, storageAffinity } from './instance.js';
 import { prepareSandbox, BUILDKIT_ADDR } from './sandbox.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
 
@@ -70,11 +70,11 @@ export function sessionPod({ projectId, type, spec, image }) {
       name, valueFrom: { secretKeyRef: { name: sessionSecretName(projectId, type), key: name } },
     })),
   ];
-  const mounts = [
-    { name: 'project', mountPath: '/project' },
-    { name: 'claudeconfig', mountPath: '/claudeconfig' },
-    { name: 'agents', mountPath: '/opt/loop', readOnly: true },
-  ];
+  const { volumes, volumeMounts: mounts } = podStorage([
+    { path: `/data/${projectId}/git`, name: 'project', mountPath: '/project' },
+    { path: '/state/claudeconfig', name: 'claudeconfig', mountPath: '/claudeconfig' },
+    { path: '/state/agents', name: 'agents', mountPath: '/opt/loop', readOnly: true },
+  ]);
   // A native sidecar (an init container that keeps running): starts before the
   // main container, and the pod still ends when the main process exits.
   const initContainers = spec.watcher ? [{
@@ -117,6 +117,7 @@ export function sessionPod({ projectId, type, spec, image }) {
       shareProcessNamespace: true,
       ...(userns ? { hostUsers: false } : {}),
       ...(caps.gpu ? { runtimeClassName: GPU_RUNTIME_CLASS } : {}),
+      ...storageAffinity(),
       containers: [{
         name: 'main',
         image,
@@ -129,11 +130,7 @@ export function sessionPod({ projectId, type, spec, image }) {
         volumeMounts: mounts,
       }],
       ...(initContainers.length ? { initContainers } : {}),
-      volumes: [
-        { name: 'project', hostPath: { path: hostRepoPath(projectId), type: 'Directory' } },
-        { name: 'claudeconfig', hostPath: { path: `${instance.hostStateRoot}/claudeconfig`, type: 'Directory' } },
-        { name: 'agents', hostPath: { path: `${instance.hostStateRoot}/agents`, type: 'Directory' } },
-      ],
+      volumes,
     },
   };
 }

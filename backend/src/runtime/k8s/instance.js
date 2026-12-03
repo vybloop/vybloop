@@ -20,25 +20,69 @@ export const instance = {
 // This instance's claude-inner, built and pushed by install.sh / dev.sh.
 instance.baseImage = process.env.LOOP_BASE_IMAGE || `${instance.registry}/claude-inner:latest`;
 
-// /data/<id>/git (Loop's view) → the same repo on the host.
-export function hostRepoPath(projectId) {
-  return `${instance.hostDataRoot}/${projectId}/git`;
+// Where the directories Loop sees at /data and /state live for the pods it
+// creates:
+//   - host directories (default): LOOP_HOST_DATA_ROOT and LOOP_HOST_STATE_ROOT;
+//   - one PersistentVolumeClaim (LOOP_STORAGE_CLAIM): its data/ and state/
+//     directories. Loop's own pod mounts the same claim with those subPaths,
+//     so Loop and the pods it creates must share a namespace (a claim can't be
+//     mounted from another one), and they all run on the node the volume is
+//     attached to (storageAffinity()).
+//
+// storageMounter(roots)(path, name, { create }) turns a Loop path into
+// { volume, subPath }: the pod volume to add (deduplicate by name) and the
+// subPath to mount from it, if any. With host directories each path is a
+// hostPath volume of its own called `name`; with a claim every path is the
+// one volume `storage` and the path becomes the subPath.
+export function storageMounter({ claim, hostDataRoot, hostStateRoot }) {
+  return (path, name, { create = false } = {}) => {
+    const m = /^\/(data|state)(?:\/(.*))?$/.exec(path);
+    if (!m || (m[2] || '').split('/').includes('..')) throw new Error(`not a Loop storage path: ${path}`);
+    const [, root, rel = ''] = m;
+    if (claim) {
+      return {
+        volume: { name: 'storage', persistentVolumeClaim: { claimName: claim } },
+        subPath: rel ? `${root}/${rel}` : root,
+      };
+    }
+    const hostRoot = root === 'data' ? hostDataRoot : hostStateRoot;
+    return {
+      volume: { name, hostPath: { path: rel ? `${hostRoot}/${rel}` : hostRoot, type: create ? 'DirectoryOrCreate' : 'Directory' } },
+      subPath: undefined,
+    };
+  };
 }
 
-// Any path under Loop's /data → the same path on the host.
-export function hostDataPath(path) {
-  if (!path.startsWith('/data/')) throw new Error(`not under /data: ${path}`);
-  return `${instance.hostDataRoot}/${path.slice('/data/'.length)}`;
+export const storageClaim = process.env.LOOP_STORAGE_CLAIM || null;
+export const storageMount = storageMounter({
+  claim: storageClaim, hostDataRoot: instance.hostDataRoot, hostStateRoot: instance.hostStateRoot,
+});
+
+// Volumes and mounts for a list of { path, name, mountPath, readOnly?, create? }.
+export function podStorage(entries, mount = storageMount) {
+  const volumes = new Map();
+  const volumeMounts = entries.map(({ path, name, mountPath, readOnly, create }) => {
+    const { volume, subPath } = mount(path, name, { create });
+    if (!volumes.has(volume.name)) volumes.set(volume.name, volume);
+    return { name: volume.name, mountPath, ...(subPath ? { subPath } : {}), ...(readOnly ? { readOnly: true } : {}) };
+  });
+  return { volumes: [...volumes.values()], volumeMounts };
 }
 
-// A release's named volumes: kept apart from the dev stack's, so a release
-// never sees what the agent did to the dev data.
-export function hostReleaseVolumeRoot(projectId) {
-  return `${instance.hostStateRoot}/release-volumes/${projectId}`;
-}
-
-export function hostVolumeRoot(projectId) {
-  return `${instance.hostStateRoot}/volumes/${projectId}`;
+// With a claim, a pod must run where the volume is attached: next to Loop.
+export function storageAffinity() {
+  if (!storageClaim) return {};
+  return {
+    affinity: {
+      podAffinity: {
+        requiredDuringSchedulingIgnoredDuringExecution: [{
+          labelSelector: { matchLabels: { app: 'loop', 'loop.instance': instance.name } },
+          namespaces: [instance.loopNamespace],
+          topologyKey: 'kubernetes.io/hostname',
+        }],
+      },
+    },
+  };
 }
 
 export function volumeRoot(projectId) {

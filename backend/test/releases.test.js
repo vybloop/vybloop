@@ -9,6 +9,7 @@ import { getHostPort, getReleasePort, getAppAccess, setAppAccess, saveRelease, g
 import { exportCommit } from '../src/releases.js';
 import { translateStack, stackService } from '../src/runtime/k8s/compose.js';
 import { appUrls } from '../src/app-urls.js';
+import { storageMounter } from '../src/runtime/k8s/instance.js';
 
 test('a release gets its own port, distinct from the dev stack\'s', () => {
   const release = getReleasePort('demo');
@@ -58,8 +59,8 @@ test('a commit is exported without git metadata or uncommitted work', async () =
 test('a release pod and Service are told apart from the dev stack\'s', () => {
   const model = { name: 'demo', services: { web: { image: 'nginx', ports: [{ target: 80, published: '24100', protocol: 'tcp' }] } } };
   const ctx = {
-    projectId: 'demo', instance: 'test', repoPath: '/data/demo/release/3', hostRepoPath: '/srv/data/demo/release/3',
-    volumeRoot: '/srv/state/release-volumes/demo', registry: 'r/loop/test', caps: {}, hostNetwork: false,
+    projectId: 'demo', instance: 'test', repoPath: '/data/demo/release/3', volumeDir: '/state/release-volumes/demo',
+    mount: storageMounter({ hostDataRoot: '/srv/data', hostStateRoot: '/srv/state' }), registry: 'r/loop/test', caps: {}, hostNetwork: false,
   };
   const dev = translateStack(model, ctx).pod;
   const rel = translateStack(model, { ...ctx, podName: 'release-demo', stack: 'release', annotations: { 'loop.release': '3' } }).pod;

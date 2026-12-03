@@ -13,16 +13,28 @@ import { catalog, listTags, deleteImage } from './registry.js';
 const VOLUMES = () => join(instance.stateRoot, 'volumes');
 const PROJECT_ID_RE = /^[a-z0-9]+(?:-+[a-z0-9]+)*$/;
 
-// host path → [{ name, state }] of the stack pods mounting it.
+// Loop path of a named volume → [{ name, state }] of the stack pods mounting
+// it, from their `loop.volumes` annotation (compose.js). Pods started before
+// that annotation existed are matched by their hostPath volumes.
 async function volumeUsers() {
   const users = new Map();
+  const add = (path, entry) => {
+    if (!users.has(path)) users.set(path, []);
+    users.get(path).push(entry);
+  };
   const pods = await listPods(selector({ 'loop.instance': instance.name, 'loop.kind': 'stack' })).catch(() => []);
+  const hostState = `${instance.hostStateRoot}/`;
   for (const p of pods) {
-    const state = p.metadata.deletionTimestamp ? 'stopping' : (p.status?.phase || 'Pending').toLowerCase();
+    const entry = { name: p.metadata.name, state: p.metadata.deletionTimestamp ? 'stopping' : (p.status?.phase || 'Pending').toLowerCase() };
+    const annotated = p.metadata.annotations?.['loop.volumes'];
+    if (annotated) {
+      try { for (const path of JSON.parse(annotated)) add(path, entry); } catch {}
+      continue;
+    }
     for (const v of p.spec.volumes || []) {
-      if (v.hostPath?.type !== 'DirectoryOrCreate') continue;
-      if (!users.has(v.hostPath.path)) users.set(v.hostPath.path, []);
-      users.get(v.hostPath.path).push({ name: p.metadata.name, state });
+      if (v.hostPath?.type === 'DirectoryOrCreate' && v.hostPath.path.startsWith(hostState)) {
+        add(`/state/${v.hostPath.path.slice(hostState.length)}`, entry);
+      }
     }
   }
   return users;
@@ -46,7 +58,7 @@ function volumeDirs() {
 export async function listVolumes() {
   const users = await volumeUsers();
   return volumeDirs().map(({ project, vol }) => {
-    const containers = users.get(`${instance.hostStateRoot}/volumes/${project}/${vol}`) || [];
+    const containers = users.get(`/state/volumes/${project}/${vol}`) || [];
     return {
       name: `${project}_${vol}`,
       createdAt: statSync(join(VOLUMES(), project, vol)).birthtime.toISOString(),
@@ -67,7 +79,7 @@ export async function removeVolume(name) {
   }
   const dir = join(VOLUMES(), project, vol);
   if (!existsSync(dir)) throw Object.assign(new Error('no such volume'), { status: 404 });
-  const active = ((await volumeUsers()).get(`${instance.hostStateRoot}/volumes/${project}/${vol}`) || [])
+  const active = ((await volumeUsers()).get(`/state/volumes/${project}/${vol}`) || [])
     .filter(c => ACTIVE.has(c.state));
   if (active.length) {
     throw Object.assign(new Error(`In use by the running stack (${active.map(c => c.name).join(', ')}) — stop the project first.`), { status: 409 });
