@@ -231,16 +231,15 @@ test('share tool uploads files and archived directories over the API', async () 
   assert.equal(bad.code, 1);
 });
 
-test('hook scripts report over the API, or fall back to the socket', async () => {
-  const { notifyScript } = await import('../src/ipc-server.js');
+test('hook scripts report over the API, and never fail without it', async () => {
+  const { notifyScript } = await import('../src/agent-hooks.js');
   calls.length = 0;
   const r = await runSh(notifyScript('agent-done'), [], clientEnv('cx'));
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(calls, [{ kind: 'event', projectId: 'cx', event: 'agent-done' }]);
-  // No API env (a sandbox from an older Loop): the legacy socket branch, which
-  // fails quietly here since there is no socket.
-  const { LOOP_API_URL, LOOP_SANDBOX_TOKEN, ...legacy } = clientEnv('cx');
-  const l = await runSh(notifyScript('agent-done'), [], legacy);
+  // No API env: nothing is sent, and the agent's hook still succeeds.
+  const { LOOP_API_URL, LOOP_SANDBOX_TOKEN, ...noApi } = clientEnv('cx');
+  const l = await runSh(notifyScript('agent-done'), [], noApi);
   assert.equal(l.code, 0, l.err);
   assert.equal(calls.length, 1);
 });

@@ -67,9 +67,9 @@ import {
 } from './data.js';
 import { listTemplates } from './templates.js';
 import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone, broadcastSharedFile, setAgentBusy, isAgentBusy, noteAgentOutput, notifyProjectStarted, notifyProjectStopped, isProjectStale, destroyWatcher, notifyWorkspaceChanged } from './file-watcher.js';
-import { startIpcServer } from './ipc-server.js';
+import { installAgentHooks } from './agent-hooks.js';
 import {
-  installShareTool, recordSharedFile, storeSharedFile, listSharedFiles, getSharedFile,
+  installShareTool, storeSharedFile, listSharedFiles, getSharedFile,
   deleteSharedFile, clearSharedFiles, sharedImageMime,
 } from './shared-files.js';
 import { startCredentialBroker } from './git-credential-broker.js';
@@ -1126,22 +1126,9 @@ async function restoreComposeStates() {
   }
 }
 
-startIpcServer((msg) => {
-  if (msg.event === 'agent-done' && msg.projectId) {
-    broadcastAgentDone(msg.projectId);
-  }
-  if (msg.event === 'agent-start' && msg.projectId) {
-    setAgentBusy(msg.projectId, true);
-  }
-  // 'image-shared' is the pre-files event name, from a share already in flight.
-  if ((msg.event === 'file-shared' || msg.event === 'image-shared') && msg.projectId) {
-    const entry = recordSharedFile(msg);
-    if (entry) broadcastSharedFile(msg.projectId, entry);
-  }
-});
-
 try {
   installSandboxClient();
+  installAgentHooks();
   installShareTool();
 } catch (err) {
   console.error('[sandbox-api] failed to install the sandbox scripts:', err.message);

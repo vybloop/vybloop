@@ -137,7 +137,7 @@ export function sessionSpec(type, projectId, caps = {}) {
 }
 
 // Codex's counterpart to the Claude Code Stop hook + system prompt installed in
-// ipc-server.js / server.js. Called at startup so edits here need only a backend
+// agent-hooks.js / server.js. Called at startup so edits here need only a backend
 // restart, not a sandbox rebuild.
 export function installCodexConfig(caps = {}) {
   mkdirSync(CODEX_HOME, { recursive: true });

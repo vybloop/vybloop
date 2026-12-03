@@ -1,26 +1,29 @@
-// Git credential broker. Git operations (in the outer backend AND inside the
-// claude-inner agent/shell containers) authenticate to GitHub via a credential
-// helper instead of a token baked into the remote URL. The helper asks for
-// fresh credentials per request, so short-lived GitHub App installation tokens
-// are always current. Sandboxes ask through the sandbox API (sandbox-api.js,
-// which scopes the answer to their project); Loop's own git, and sandboxes
-// started by an older Loop, ask this broker over a Unix socket in /claudeconfig.
+// Git credential broker. Git operations (in Loop's own process AND inside the
+// sandboxes) authenticate to GitHub via a credential helper instead of a token
+// baked into the remote URL. The helper asks for fresh credentials per
+// request, so short-lived GitHub App installation tokens are always current.
+//
+// One helper, two routes: in a sandbox (LOOP_API_URL and LOOP_SANDBOX_TOKEN
+// set) it hands over to loop-api.js, i.e. the sandbox API; in Loop's own
+// container it asks this broker over a Unix socket in Loop's /tmp, which no
+// sandbox can see.
 import { createServer } from 'net';
-import { writeFileSync, chmodSync, unlinkSync, existsSync } from 'fs';
+import { writeFileSync, chmodSync, unlinkSync, existsSync, rmSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { getCredentialForOwner } from './git-auth.js';
 import { API_CLIENT_PATH } from './sandbox-client.js';
 
-const SOCKET_PATH = '/claudeconfig/loop-git-credential.sock';
+const SOCKET_PATH = '/tmp/loop-git-credential.sock';
+// Where older Loop versions put the socket: on the volume shared with every
+// sandbox. Removed at startup.
+const OLD_SOCKET_PATH = '/claudeconfig/loop-git-credential.sock';
 const HELPER_PATH = '/claudeconfig/loop-git-credential.js';
 // Shared global gitconfig, pointed at by GIT_CONFIG_GLOBAL in both the backend
-// process and the inner containers.
+// process and the sandboxes.
 export const GIT_CONFIG_PATH = '/claudeconfig/gitconfig';
 
 // Node credential helper. Reads git's key=value request on stdin, derives the
-// repo owner from the path, and relays a credential lookup over the socket.
-// In a sandbox with the sandbox API's env it hands over to loop-api.js; Loop's
-// own process (and sandboxes started by an older Loop) use the socket.
+// repo owner from the path, and asks the broker for a credential.
 const HELPER_SCRIPT = `#!/usr/bin/env node
 const net = require('net');
 if (process.argv[2] !== 'get') process.exit(0); // only handle credential lookups
@@ -83,6 +86,7 @@ export function startCredentialBroker() {
     console.error('[git-cred] failed to install helper:', err.message);
   }
 
+  rmSync(OLD_SOCKET_PATH, { force: true });
   if (existsSync(SOCKET_PATH)) {
     try { unlinkSync(SOCKET_PATH); } catch {}
   }
@@ -109,7 +113,8 @@ export function startCredentialBroker() {
   });
 
   server.listen(SOCKET_PATH, () => {
-    try { chmodSync(SOCKET_PATH, 0o777); } catch {}
+    // Only Loop's own git (same user) connects.
+    try { chmodSync(SOCKET_PATH, 0o600); } catch {}
     console.log('[git-cred] listening on', SOCKET_PATH);
   });
 

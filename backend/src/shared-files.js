@@ -3,9 +3,7 @@
 //
 // The share tool uploads the file over the sandbox API (sandbox-api.js), and
 // storeSharedFile() writes it under `/claudeconfig/shared-files/<projectId>/`.
-// Sandboxes started by an older Loop still copy the file there themselves
-// (/claudeconfig is mounted into them) and ping the legacy IPC socket. The
-// backend owns the metadata index so the tool script can stay dumb.
+// The backend owns the metadata index so the tool script can stay dumb.
 import {
   mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, renameSync,
 } from 'fs';
@@ -13,15 +11,14 @@ import { join, basename, extname } from 'path';
 import { createWriteStream, unlinkSync } from 'fs';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
-import { API_CLIENT_PATH, HAS_API_SH } from './sandbox-client.js';
+import { API_CLIENT_PATH } from './sandbox-client.js';
 
 // Overridable for tests, like LOOP_DB_PATH.
 const ROOT = process.env.LOOP_SHARED_FILES_ROOT || '/claudeconfig/shared-files';
 // Where the store lived when it only held images; moved over on startup.
 const LEGACY_ROOT = '/claudeconfig/shared-images';
 const TOOL_PATH = '/claudeconfig/loop-share.sh';
-// The old image-only tool name. Running agents were told about it in their
-// system prompt, so it stays as an alias until they respawn.
+// The old image-only tool name, removed at startup.
 const LEGACY_TOOL_PATH = '/claudeconfig/loop-share-image.sh';
 const MAX_PER_PROJECT = 50;
 // Artifacts can be big; past this many bytes per project the oldest entries are
@@ -36,9 +33,7 @@ export function installShareTool() {
   }
   mkdirSync(ROOT, { recursive: true });
   writeFileSync(TOOL_PATH, shareToolScript(), { mode: 0o755 });
-  writeFileSync(LEGACY_TOOL_PATH, `#!/bin/sh
-exec sh ${TOOL_PATH} "$@"
-`, { mode: 0o755 });
+  rmSync(LEGACY_TOOL_PATH, { force: true });
 }
 
 // The share tool's text (exported for tests).
@@ -52,72 +47,25 @@ if [ -z "$src" ]; then echo "usage: loop-share <file-or-directory> [caption...]"
 if [ ! -e "$src" ]; then echo "loop-share: no such file or directory: $src" >&2; exit 1; fi
 shift
 caption="$*"
-# Upload over the sandbox API when this sandbox has it (sandbox-client.js).
-if ${HAS_API_SH}; then
-  tmp="\$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  if [ -d "$src" ]; then
-    src="\$(cd "$src" && pwd)"
-    parent="\$(dirname "$src")"
-    base="\$(basename "$src")"
-    if command -v zip >/dev/null 2>&1; then
-      name="$base.zip"
-      (cd "$parent" && zip -qry - "$base") > "$tmp/upload"
-    else
-      name="$base.tar.gz"
-      tar -czf "$tmp/upload" -C "$parent" "$base"
-    fi
-    upload="$tmp/upload"
-  else
-    name="\$(basename "$src")"
-    upload="$src"
-  fi
-  node ${API_CLIENT_PATH} share "$upload" "$name" "$caption"
-  echo "Shared \$name with the Loop UI."
-  exit 0
-fi
-# Legacy (a sandbox started by an older Loop): drop the file into the shared
-# store and notify over the socket.
-dir="${ROOT}/\${LOOP_PROJECT_ID}"
-mkdir -p "$dir"
-stamp="\$(date +%s%N)"
+tmp="\$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
 if [ -d "$src" ]; then
   src="\$(cd "$src" && pwd)"
   parent="\$(dirname "$src")"
   base="\$(basename "$src")"
   if command -v zip >/dev/null 2>&1; then
     name="$base.zip"
-    file="$stamp.zip"
-    (cd "$parent" && zip -qry - "$base") > "$dir/$file"
+    (cd "$parent" && zip -qry - "$base") > "$tmp/upload"
   else
     name="$base.tar.gz"
-    file="$stamp.tar.gz"
-    tar -czf "$dir/$file" -C "$parent" "$base"
+    tar -czf "$tmp/upload" -C "$parent" "$base"
   fi
+  upload="$tmp/upload"
 else
   name="\$(basename "$src")"
-  case "$name" in
-    *.*) ext="\$(printf %s "\${name##*.}" | tr -cd 'A-Za-z0-9' | cut -c1-16)" ;;
-    *) ext="" ;;
-  esac
-  file="$stamp\${ext:+.$ext}"
-  cp "$src" "$dir/$file"
+  upload="$src"
 fi
-SHARE_FILE="$file" SHARE_NAME="$name" SHARE_CAPTION="$caption" node -e "
-const net = require('net');
-const msg = {
-  event: 'file-shared',
-  projectId: process.env.LOOP_PROJECT_ID || '',
-  file: process.env.SHARE_FILE,
-  name: process.env.SHARE_NAME,
-  caption: process.env.SHARE_CAPTION || '',
-};
-const client = net.createConnection('/claudeconfig/loop-events.sock', function () {
-  client.write(JSON.stringify(msg) + '\\n');
-  client.end();
-});
-client.on('error', function () {});
-"
+node ${API_CLIENT_PATH} share "$upload" "$name" "$caption"
 echo "Shared \$name with the Loop UI."
 `;
 }
@@ -169,7 +117,7 @@ function withKind(entry) {
 
 // Record a file the share tool just dropped. Returns the new entry, or null if
 // the message was malformed or the file never landed.
-export function recordSharedFile({ projectId, file, name, caption }) {
+function recordSharedFile({ projectId, file, name, caption }) {
   const safe = safeFile(file);
   if (!projectId || !safe) return null;
   const full = join(projectDir(projectId), safe);

@@ -18,10 +18,6 @@ import { writeFileSync } from 'fs';
 export const API_CLIENT_PATH = '/claudeconfig/loop-api.js';
 export const WATCHER_PATH = '/claudeconfig/loop-watch.js';
 
-// True when this sandbox was started with the sandbox API's env. Sandboxes
-// started by an older Loop don't have it and keep using the legacy sockets.
-export const HAS_API_SH = '[ -n "$LOOP_API_URL" ] && [ -n "$LOOP_SANDBOX_TOKEN" ]';
-
 const API_CLIENT = `#!/usr/bin/env node
 // Written by Loop (sandbox-client.js); talks to Loop's sandbox API.
 const fs = require('fs');

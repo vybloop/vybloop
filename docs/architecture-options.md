@@ -40,7 +40,7 @@ layer. They fall into six jobs:
 | App stacks | `podman compose -p <id> up/down/ps/logs`, `HOST_PORT` env | `server.js`, `log-manager.js`, `data.js` |
 | Networking | host network; per-project `HOST_PORT` from `portRange`; `podman port`/TCP probe | `data.js`, `server.js` |
 | Storage | named volumes, volumes UI, `loop-agents` volume, GC, start-up stash/restore | `storage-gc.js`, `server.js`, `start.sh` |
-| Sandbox → Loop IPC | Unix sockets on the shared `/claudeconfig` mount (hooks, share tool, git credentials) | `ipc-server.js`, `shared-files.js`, `git-credential-broker.js` |
+| Sandbox → Loop IPC | HTTP to Loop's sandbox API, with a per-project token (hooks, share tool, git credentials, workspace changes) | `sandbox-api.js`, `sandbox-client.js` |
 
 A lot of `start.sh` and CLAUDE.md exists only to keep nested podman healthy:
 lock renumbering, the sqlite→boltdb migration, orphaned c/storage containers,
@@ -231,7 +231,7 @@ until last.
    `stackUp / stackDown / stackStatus / stackLogs / stackEndpoints`,
    `listVolumes / removeVolume`, `gc`. The first implementation is today's
    podman code. This also makes A and B easy if C stalls.
-2. **IPC over HTTP.** Replace the three Unix sockets with authenticated HTTP
+2. **IPC over HTTP** (done: `sandbox-api.js`). Replace the three Unix sockets with authenticated HTTP
    endpoints. It works with the current runtime too: inner containers can
    already reach Loop on the host network. This removes the "everything shares
    `/claudeconfig`" coupling, which no multi-node or pod design can keep.
