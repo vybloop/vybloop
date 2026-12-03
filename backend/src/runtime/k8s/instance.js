@@ -25,6 +25,18 @@ export function hostRepoPath(projectId) {
   return `${instance.hostDataRoot}/${projectId}/git`;
 }
 
+// Any path under Loop's /data → the same path on the host.
+export function hostDataPath(path) {
+  if (!path.startsWith('/data/')) throw new Error(`not under /data: ${path}`);
+  return `${instance.hostDataRoot}/${path.slice('/data/'.length)}`;
+}
+
+// A release's named volumes: kept apart from the dev stack's, so a release
+// never sees what the agent did to the dev data.
+export function hostReleaseVolumeRoot(projectId) {
+  return `${instance.hostStateRoot}/release-volumes/${projectId}`;
+}
+
 export function hostVolumeRoot(projectId) {
   return `${instance.hostStateRoot}/volumes/${projectId}`;
 }

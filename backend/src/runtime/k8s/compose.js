@@ -399,10 +399,14 @@ export function translateStack(model, ctx) {
     hostAliases.unshift({ ip: '127.0.0.1', hostnames: aliases });
   }
 
+  // loop.stack tells a project's dev stack (Run/Stop) from its release, so
+  // each one's Service selects only its own pod.
+  const stack = ctx.stack || 'dev';
   const labels = {
     'loop.instance': ctx.instance,
     'loop.project': ctx.projectId,
     'loop.kind': 'stack',
+    'loop.stack': stack,
   };
   const initContainers = seeds.map((seed, i) => ({
     name: `seed-${i}`,
@@ -447,7 +451,11 @@ export function translateStack(model, ctx) {
     pod: {
       apiVersion: 'v1',
       kind: 'Pod',
-      metadata: { name: stackPodName(ctx.projectId), labels },
+      metadata: {
+        name: ctx.podName || stackPodName(ctx.projectId),
+        labels,
+        ...(ctx.annotations ? { annotations: ctx.annotations } : {}),
+      },
       spec,
     },
     volumes: [...volumes.values()].filter(v => v.hostPath?.type === 'DirectoryOrCreate').map(v => v.hostPath.path),
@@ -456,10 +464,12 @@ export function translateStack(model, ctx) {
 }
 
 // The Service in front of a stack pod: one port per published port, labelled
-// so whatever routes apps to hostnames can find it (`loop.published` says
-// which kind of stack it is). null for a host-network pod or one that
-// publishes nothing.
-export function stackService(pod, { kind = 'dev' } = {}) {
+// so whatever routes apps to hostnames can find it (`loop.published`: dev or
+// release) and annotated with who may reach the app (`access`: { public,
+// allowed: [emails] }; Loop only records this, whatever routes to the app
+// enforces it). null for a host-network pod or one that publishes nothing.
+export function stackService(pod, { access } = {}) {
+  const kind = pod.metadata.labels['loop.stack'] || 'dev';
   if (pod.spec.hostNetwork) return null;
   const ports = pod.spec.containers.flatMap(c => c.ports || []).map(p => ({
     name: `p${p.containerPort}-${p.protocol.toLowerCase()}`,
@@ -474,9 +484,21 @@ export function stackService(pod, { kind = 'dev' } = {}) {
     metadata: {
       name: pod.metadata.name,
       labels: { ...pod.metadata.labels, 'loop.published': kind },
+      ...(access ? { annotations: accessAnnotations(access) } : {}),
     },
     spec: { selector: pod.metadata.labels, ports },
   };
+}
+
+export function accessAnnotations({ public: isPublic, allowed = [] }) {
+  return {
+    'loop.app/access': isPublic ? 'public' : 'private',
+    'loop.app/allowed': allowed.join(','),
+  };
+}
+
+export function releasePodName(projectId) {
+  return boundedName('release', projectId);
 }
 
 // Replace `build:<service>` image placeholders with built image references.

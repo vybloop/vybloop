@@ -299,10 +299,21 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_SANDBOX_API_KEY_PATH` | `/data/.sandbox-api.key` | Where the generated key is kept. |
 | `LOOP_NAMESPACE` | `loop-<instance>` | Loop's own namespace (where the `loop` Service is). |
 | `LOOP_HOST_PORTS` | `1` | `0`: published ports aren't bound on the node; apps are reached through their stack's Service (something else routes to it). |
-| `LOOP_APP_URL_TEMPLATE` | — | Each published app's URL, instead of `http://<Loop's host>:<host port>`: `{project}`, `{kind}` (`dev`), `{port}` (container port); without `{port}` only the first published port gets one (`app-urls.js`). |
+| `LOOP_APP_URL_TEMPLATE` | — | Each published dev-stack port's URL, instead of `http://<Loop's host>:<host port>`: `{project}`, `{kind}` (`dev`), `{port}` (container port); without `{port}` only the first published port gets one (`app-urls.js`). |
+| `LOOP_RELEASE_URL_TEMPLATE` | — | The same for releases (`{kind}` = `release`). |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
 Settings in `.env` reach Loop through the `loop-env` Secret, which `install.sh` writes (not `dev.sh`).
+
+### Releases — `backend/src/releases.js`, `runtime/k8s/releases.js`, `loop-release-dialog.js`
+
+A release is a project's compose stack built from a **commit** and run apart from Run/Stop: the pod `release-<id>` (label `loop.stack=release`; dev stack pods have `loop.stack=dev`, so neither Service selects the other's pod), with its own HOST_PORT (`releasePort` on the project row, from the same range), its own named volumes (`<state>/release-volumes/<id>/`, not listed in the Volumes dialog) and its own Service (`loop.published=release`). Run/Stop, the agent and idle reaping never touch it; it survives Loop restarts. Workstreams don't deploy (merge first). Fixed host ports in the compose file (`9880:8080`) collide between the dev stack and the release, so only one of them can run; `${HOST_PORT}` doesn't.
+
+- **Deploy** (`POST /api/projects/:id/release/deploy`, `{ from: n }` to redeploy release n's commit: rollback, or Start after a Stop) records release n, then in the background exports the commit with `git archive` into `/data/<id>/release/<n>` (a plain export with no `.git`: a worktree would point the dev repo at paths the sandbox can't see; builds can't read git metadata, and submodules aren't included), writes the release env as its `.env`, and calls `runtime.releaseUp()`, which reuses the stack code (`runStackPod` in `stacks.js`): build, then replace the pod (the old release keeps serving during the build), publish, wait. The commit is the repo's HEAD; uncommitted work is never deployed (the dialog warns). The newest few release directories are kept for rollback.
+- **Which release is live** comes from the pod's `loop.release` annotation (`releaseState()`), never from the records, which only say `deploying` / `deployed` / `failed`; a deploy cut short by a Loop restart is marked failed at startup.
+- **Release env**: `/data/<id>/release.env` (outside the repo and every sandbox mount), seeded from the dev repo's `.env` on first read, edited in the dialog, applied on the next deploy.
+- **Access** (`GET /api/projects/:id/access`, `PUT …/access/:kind` with `{ public, allowed: [emails] }`, kinds `dev` and `release`): private by default. Loop only records it, as annotations on the app's Service (`loop.app/access`, `loop.app/allowed`), updated at once on a running app; whatever routes hostnames to the Services enforces it. An app reached on a host port isn't protected by it.
+- **UI**: the sidebar shows a release bar under the dev server bar (link when live) and a **Releases…** button for the dialog (status, Deploy/Stop/Start, history with rollback, deploy and app logs, env, access). SSE `release` events carry the summary (`GET /api/projects/:id/release`).
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 

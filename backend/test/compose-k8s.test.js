@@ -35,7 +35,7 @@ test('a single built service publishing HOST_PORT', () => {
   }]);
   const { spec, metadata } = plan.pod;
   assert.equal(metadata.name, 'stack-demo');
-  assert.deepEqual(metadata.labels, { 'loop.instance': 'test', 'loop.project': 'demo', 'loop.kind': 'stack' });
+  assert.deepEqual(metadata.labels, { 'loop.instance': 'test', 'loop.project': 'demo', 'loop.kind': 'stack', 'loop.stack': 'dev' });
   assert.equal(spec.restartPolicy, 'Always');
   assert.equal(spec.automountServiceAccountToken, false);
   assert.equal(spec.hostUsers, false);

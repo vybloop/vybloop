@@ -87,6 +87,15 @@ export async function pruneProjectStorage(isLiveProject) {
       volumes++;
     }
   }
+  const releaseVolumes = join(instance.stateRoot, 'release-volumes');
+  if (existsSync(releaseVolumes)) {
+    for (const project of readdirSync(releaseVolumes)) {
+      if (!PROJECT_ID_RE.test(project) || isLiveProject(project)) continue;
+      rmSync(join(releaseVolumes, project), { recursive: true, force: true });
+      console.log(`[gc] removed release volumes of deleted project ${project}`);
+      volumes++;
+    }
+  }
   let images = 0;
   const prefix = `${instance.registry.slice(instance.registry.indexOf('/') + 1)}/stacks/`;
   for (const repo of await catalog(instance.registry).catch(() => [])) {

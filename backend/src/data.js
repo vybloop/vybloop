@@ -475,7 +475,7 @@ function parsePortRange(range) {
 // hand out a duplicate.
 function allocatePort() {
   const [start, end] = parsePortRange(config.portRange);
-  const taken = new Set(projects.map(p => p.port).filter(Boolean));
+  const taken = new Set(projects.flatMap(p => [p.port, p.releasePort]).filter(Boolean));
   let port = config.nextPort;
   if (typeof port !== 'number' || port < start || port > end) port = start;
   for (let i = 0; i <= end - start && taken.has(port); i++) {
@@ -516,7 +516,7 @@ export function getHostPort(id) {
 
   const [start, end] = parsePortRange(config.portRange);
   const taken = new Set([
-    ...projects.map(p => p.port).filter(Boolean),
+    ...projects.flatMap(p => [p.port, p.releasePort]).filter(Boolean),
     ...workstreamPorts.values(),
   ]);
   let port = end;
@@ -524,6 +524,68 @@ export function getHostPort(id) {
   if (port < start) port = end; // range exhausted — reuse and let compose complain
   workstreamPorts.set(id, port);
   return port;
+}
+
+// The HOST_PORT a project's release publishes on: its own persisted port, so
+// the release and the dev stack can run side by side. Projects only;
+// workstreams don't deploy.
+export function getReleasePort(id) {
+  const project = projects.find(p => p.id === id && !p.parentId);
+  if (!project) return null;
+  if (!project.releasePort) {
+    project.releasePort = allocatePort();
+    persist();
+  }
+  return project.releasePort;
+}
+
+// Who may reach a project's apps, per kind ('dev' | 'release'):
+// { public: bool, allowed: [emails] }. Private, with nobody listed, unless
+// set. Loop records it on the app's Service; whatever routes to the app
+// enforces it.
+const ACCESS_KINDS = ['dev', 'release'];
+const EMAIL_RE = /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/;
+
+export function getAppAccess(id, kind) {
+  const a = projects.find(p => p.id === id)?.appAccess?.[kind];
+  return { public: !!a?.public, allowed: Array.isArray(a?.allowed) ? a.allowed : [] };
+}
+
+// Returns the stored value, or { error } for an invalid one.
+export function setAppAccess(id, kind, { public: isPublic, allowed = [] }) {
+  const project = projects.find(p => p.id === id);
+  if (!project) return { error: 'not found', code: 404 };
+  if (!ACCESS_KINDS.includes(kind)) return { error: `unknown kind: ${kind}`, code: 400 };
+  if (!Array.isArray(allowed)) return { error: 'allowed must be a list of email addresses', code: 400 };
+  const emails = [...new Set(allowed.map(e => String(e).trim().toLowerCase()).filter(Boolean))];
+  const bad = emails.find(e => !EMAIL_RE.test(e));
+  if (bad) return { error: `not an email address: ${bad}`, code: 400 };
+  if (emails.length > 200) return { error: 'at most 200 people', code: 400 };
+  project.appAccess = { ...project.appAccess, [kind]: { public: !!isPublic, allowed: emails } };
+  persist();
+  return project.appAccess[kind];
+}
+
+// A project's releases, newest first: [{ n, commit, subject, createdAt,
+// status: 'deploying' | 'deployed' | 'failed', error?, from? }]. Which one is
+// running comes from the runtime (releaseState), not from here.
+const MAX_RELEASES = 10;
+
+export function getReleases(id) {
+  return projects.find(p => p.id === id)?.releases || [];
+}
+
+// Add (n absent) or update a release record. Returns the record.
+export function saveRelease(id, rec) {
+  const project = projects.find(p => p.id === id);
+  if (!project) return null;
+  const list = project.releases || [];
+  const i = list.findIndex(r => r.n === rec.n);
+  if (i >= 0) list[i] = { ...list[i], ...rec };
+  else list.unshift({ ...rec, n: Math.max(0, ...list.map(r => r.n)) + 1 });
+  project.releases = list.slice(0, MAX_RELEASES);
+  persist();
+  return list[i >= 0 ? i : 0];
 }
 
 // Environment for interpreting a project's compose file: it publishes on

@@ -62,6 +62,8 @@ import {
   getProjectLabel,
   getHostPort,
   setProjectAgentCli,
+  getAppAccess,
+  setAppAccess,
   setAgentSession,
   markAgentResume,
   takeAgentResume,
@@ -69,7 +71,7 @@ import {
   AGENT_CLIS,
 } from './data.js';
 import { listTemplates } from './templates.js';
-import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone, broadcastSharedFile, setAgentBusy, isAgentBusy, noteAgentOutput, notifyProjectStarted, notifyProjectStopped, isProjectStale, destroyWatcher, notifyWorkspaceChanged } from './file-watcher.js';
+import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone, broadcastSharedFile, setAgentBusy, isAgentBusy, noteAgentOutput, notifyProjectStarted, notifyProjectStopped, isProjectStale, destroyWatcher, notifyWorkspaceChanged, broadcastEvent } from './file-watcher.js';
 import { installAgentHooks } from './agent-hooks.js';
 import {
   installShareTool, storeSharedFile, listSharedFiles, getSharedFile,
@@ -80,6 +82,9 @@ import { getGithubStatus, createRepo, listRepoTargets, getCredentialForOwner } f
 import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
 import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
+import {
+  initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, getReleaseEnv, setReleaseEnv,
+} from './releases.js';
 import { idleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer } from './log-manager.js';
 
@@ -132,6 +137,7 @@ async function teardownProject(id, isRunning) {
   if (isRunning) {
     await runtime.stackDown(id, `/data/${id}/git`).catch(() => {});
   }
+  await runtime.releaseDown(id).catch(() => {});
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -388,6 +394,75 @@ app.get('/api/projects/:id/ports', async (req, res) => {
   } catch {
     res.json([]);
   }
+});
+
+// Releases (releases.js): a project's deployed app, apart from Run/Stop.
+// Workstreams don't deploy; they merge into their project first.
+async function releaseProject(req, res) {
+  const project = await getProject(req.params.id);
+  if (!project) { res.status(404).json({ error: 'not found' }); return null; }
+  if (project.parentId) { res.status(400).json({ error: 'workstreams are not deployed; merge into the project and deploy it' }); return null; }
+  return project;
+}
+
+const releaseRoute = fn => async (req, res) => {
+  if (!await releaseProject(req, res)) return;
+  try {
+    await fn(req, res);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+};
+
+function notifyRelease(id) {
+  releaseSummary(id).then(summary => broadcastEvent(id, 'release', summary)).catch(() => {});
+}
+
+app.get('/api/projects/:id/release', releaseRoute(async (req, res) => {
+  res.json(await releaseSummary(req.params.id));
+}));
+
+// { from?: n } redeploys release n's commit (rollback, or start after a stop).
+app.post('/api/projects/:id/release/deploy', releaseRoute(async (req, res) => {
+  res.status(202).json(await deployRelease(req.params.id, { from: req.body?.from }));
+}));
+
+app.post('/api/projects/:id/release/stop', releaseRoute(async (req, res) => {
+  await stopRelease(req.params.id);
+  res.json({ ok: true });
+}));
+
+// The last deploy's output, and the running release's container logs.
+app.get('/api/projects/:id/release/logs', releaseRoute(async (req, res) => {
+  res.json({ deploy: releaseLog(req.params.id), app: await runtime.releaseLogs(req.params.id, 500) });
+}));
+
+app.get('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
+  res.json({ env: getReleaseEnv(req.params.id) });
+}));
+
+// Takes effect on the next deploy.
+app.put('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
+  setReleaseEnv(req.params.id, req.body?.env);
+  res.json({ ok: true });
+}));
+
+// Who may reach a project's apps: { dev, release }, each { public, allowed }.
+app.get('/api/projects/:id/access', async (req, res) => {
+  const project = await getProject(req.params.id);
+  if (!project) return res.status(404).json({ error: 'not found' });
+  res.json({ dev: getAppAccess(req.params.id, 'dev'), release: getAppAccess(req.params.id, 'release') });
+});
+
+// Applies at once to a running app's Service.
+app.put('/api/projects/:id/access/:kind', async (req, res) => {
+  const { id, kind } = req.params;
+  const result = setAppAccess(id, kind, req.body || {});
+  if (result.error) return res.status(result.code).json({ error: result.error });
+  const update = kind === 'release' ? runtime.setReleaseAccess(id, result) : runtime.setStackAccess(id, result);
+  await update.catch(err => console.error(`[access] ${id}/${kind}: updating the Service failed:`, err.message));
+  if (kind === 'release') notifyRelease(id);
+  res.json(result);
 });
 
 // The stack as the runtime runs it: { ok: true, pod, builds, warnings } or
@@ -1185,6 +1260,7 @@ server.listen(PORT, () => {
   console.log(`Loop server running on port ${PORT}`);
   // Stacks keep running while Loop restarts; pick their state back up.
   restoreComposeStates().catch(console.error);
+  getProjects().then(ps => initReleases({ projectIds: ps.map(p => p.id), notify: notifyRelease })).catch(console.error);
   if (idleMinutes()) {
     startIdleReaper({ minutes: idleMinutes(), candidates: idleCandidates, reap: reapSandboxes });
   }

@@ -201,6 +201,13 @@ export function broadcastStatus(projectId, status, detail = null) {
   }
 }
 
+// Any other named event to a project's SSE clients.
+export function broadcastEvent(projectId, event, data) {
+  const watcher = watchers.get(projectId);
+  if (!watcher) return;
+  for (const res of watcher.clients) sendEvent(res, event, data);
+}
+
 export function broadcastPorts(projectId, ports) {
   const watcher = watchers.get(projectId);
   if (!watcher) return;

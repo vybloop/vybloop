@@ -25,6 +25,14 @@
 //       absent when host ports are off; server.js adds `url` from app-urls.js)
 //   stackRunning(id, repoPath) -> boolean; logStackState(id, buf)
 //   followStackLogs(id, repoPath, since, { onLine, onEnd }) -> { stop() }
+//   setStackAccess(id, access) — who may reach the app ({ public, allowed })
+// Releases (a project's deployed stack, apart from Run/Stop; ../releases.js)
+//   releaseUp(id, dir, n, buf) — build and run the stack in `dir` (an
+//       exported commit plus its .env) as release n, replacing the running one
+//   releaseDown(id); releaseState(id) -> { state: stopped | starting |
+//       running | crashing | failed | stopping, release: n | null }
+//   releasePorts(id) -> as stackPorts; releaseLogs(id, tail) -> [line]
+//   setReleaseAccess(id, access)
 // Storage
 //   listVolumes() -> [{ name, createdAt, project, projectLabel, containers, inUse }]
 //   removeVolume(name) — throws with .status 400/409 for a refusal

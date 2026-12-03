@@ -5,6 +5,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './loop-top-bar.js';
 import './loop-status-bar.js';
+import './loop-release-dialog.js';
 import {
   iconArrowLeft, iconPlay, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
@@ -89,6 +90,10 @@ const _modKey = _isMac ? '⌘' : 'Ctrl-';
 class LoopProjectScreen extends LitElement {
   static properties = {
     project: { type: Object },
+    // Release summary (GET /api/projects/:id/release, then SSE 'release'), for
+    // projects with a compose file; workstreams don't deploy.
+    _release: { state: true },
+    _releaseOpen: { state: true },
     _files: { state: true },
     _running: { state: true },
     _stopping: { state: true },
@@ -304,6 +309,22 @@ class LoopProjectScreen extends LitElement {
     .server-bar-starting {
       cursor: default;
     }
+    .release-bar { flex: 1; min-width: 0; }
+    .release-bar .server-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .server-dot.off { background: var(--fg-3); animation: none; }
+    .release-btn {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line-soft);
+      background: var(--bg-2);
+      color: var(--fg-1);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .release-btn:hover { background: var(--bg-3); color: var(--fg-0); }
     .stale-badge {
       display: flex;
       align-items: center;
@@ -2104,6 +2125,7 @@ class LoopProjectScreen extends LitElement {
         this._loadWorkstreams();
         this._loadSharedFiles();
         this._connectSse();
+        this._loadRelease();
       }
       // If project arrived after firstUpdated (e.g. page refresh), #xterm-container
       // wasn't in the DOM yet when firstUpdated ran, so initialize now.
@@ -2215,6 +2237,8 @@ class LoopProjectScreen extends LitElement {
     this._fileTree = null;
     this._remoteStatus = null;
     this._ports = [];
+    this._release = null;
+    this._releaseOpen = false;
     this._stale = false;
     this._buildError = '';
     this._commitMsg = '';
@@ -3519,6 +3543,7 @@ class LoopProjectScreen extends LitElement {
       this._emitRuntime({ hasCompose: JSON.parse(e.data).hasCompose });
     });
     this._sse.addEventListener('ports', (e) => { this._ports = JSON.parse(e.data); });
+    this._sse.addEventListener('release', (e) => { this._release = JSON.parse(e.data); });
     this._sse.addEventListener('stale', (e) => { this._stale = JSON.parse(e.data).stale; });
     this._sse.addEventListener('shared-file', (e) => {
       const entry = JSON.parse(e.data);
@@ -4479,6 +4504,52 @@ class LoopProjectScreen extends LitElement {
     return port.url || `http://${window.location.hostname}:${port.hostPort}`;
   }
 
+  get _canDeploy() {
+    return !!this.project?.hasCompose && !this.project?.parentId;
+  }
+
+  async _loadRelease() {
+    if (!this._canDeploy) { this._release = null; return; }
+    const id = this.project.id;
+    try {
+      const res = await fetch(`/api/projects/${id}/release`);
+      if (res.ok && this.project?.id === id) this._release = await res.json();
+    } catch {}
+  }
+
+  _renderReleaseBar() {
+    if (!this._canDeploy) return '';
+    const r = this._release;
+    const port = r?.ports?.find(p => p.url || p.hostPort);
+    const live = r && r.live != null && r.state === 'running' && port;
+    const label = !r ? '' : r.deploying != null ? `deploying release ${r.deploying}…`
+      : r.live != null ? `release ${r.live} · ${r.state}` : 'not deployed';
+    return html`
+      <div class="run-row">
+        ${live ? html`
+          <a class="server-bar release-bar" href=${this._appUrl(port)} target="_blank" rel="noopener noreferrer"
+            title="Release ${r.live}">
+            <div class="server-info">
+              <span class="server-dot"></span>
+              <span>release</span>
+              <span>·</span>
+              <span class="server-link">${this._appUrl(port).replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
+            </div>
+            <span class="server-bar-icon">${iconExternal}</span>
+          </a>
+        ` : html`
+          <div class="server-bar server-bar-starting release-bar">
+            <div class="server-info">
+              <span class="server-dot ${r?.deploying != null ? 'starting' : 'off'}"></span>
+              <span>${label || 'release'}</span>
+            </div>
+          </div>
+        `}
+        <button class="release-btn" @click=${() => { this._releaseOpen = true; }}>Releases…</button>
+      </div>
+    `;
+  }
+
   async _fetchPorts() {
     if (!this.project) return;
     try {
@@ -5046,6 +5117,7 @@ class LoopProjectScreen extends LitElement {
                 </div>
               ` : ''}
             ` : ''}
+            ${this._renderReleaseBar()}
           ` : ''}
         </div>
 
@@ -5556,6 +5628,13 @@ class LoopProjectScreen extends LitElement {
           `}
           <button class="input-fab" @click=${() => this._inputOpen = true}>${iconPencil}</button>
         `}
+      ` : ''}
+      ${this._releaseOpen && this.project ? html`
+        <loop-release-dialog
+          .project=${this.project}
+          .summary=${this._release}
+          @close=${() => { this._releaseOpen = false; this._loadRelease(); }}
+        ></loop-release-dialog>
       ` : ''}
     `;
   }
