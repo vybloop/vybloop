@@ -10,7 +10,7 @@ test('runtime modules load and implement the interface', async () => {
   await import('../src/agent-toolchain.js');
   await import('../src/sandbox-image.js');
   for (const fn of [
-    'capabilities', 'sessionCommand', 'destroySessions', 'describeSandbox', 'sandboxApiUrl',
+    'capabilities', 'sessionCommand', 'destroySessions', 'listSessions', 'describeSandbox', 'sandboxApiUrl',
     'prepareStackUp', 'stackUp', 'cancelStackUp', 'stackDown', 'stackPorts', 'stackRunning',
     'logStackState', 'followStackLogs', 'listVolumes', 'removeVolume', 'pruneStorage',
     'agentVersions', 'installAgents',

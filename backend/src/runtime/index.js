@@ -13,6 +13,8 @@
 //       it isn't cached.
 //   destroySessions({ projectId, type }) — after the PTYs are destroyed, remove
 //       anything that outlives them. Either field may be omitted (= all).
+//   listSessions() -> [{ projectId, type }]: the sandboxes that exist, attached
+//       to a PTY or not
 //   describeSandbox(repoPath) -> { image, built, layers, error, warnings }
 //   sandboxApiUrl(port) -> the sandbox API's base URL (sandbox-api.js) as a
 //       sandbox reaches it, Loop serving on `port`

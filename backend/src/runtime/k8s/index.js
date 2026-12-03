@@ -2,7 +2,7 @@
 // namespace on a host-level k3s (docs/k3s-migration-plan.md). See ../index.js
 // for the interface.
 import { getJson } from './kubectl.js';
-import { capabilities, setCapabilities, sessionCommand, destroySessions } from './sessions.js';
+import { capabilities, setCapabilities, sessionCommand, destroySessions, listSessions } from './sessions.js';
 import { describeSandbox, pruneSandboxImages } from './sandbox.js';
 import { agentVersions, installAgents } from './agents.js';
 import * as stacks from './stacks.js';
@@ -40,6 +40,7 @@ export default {
   capabilities,
   sessionCommand,
   destroySessions,
+  listSessions,
   describeSandbox,
   // Through the `loop` Service in Loop's namespace (k8s/instance/loop.yaml),
   // unless LOOP_SANDBOX_API_URL says otherwise.

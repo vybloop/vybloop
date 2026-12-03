@@ -6,7 +6,7 @@
 // (destroySessions: restart, CLI switch, project deletion).
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { kubectl, getOrNull, deletePods, selector } from './kubectl.js';
+import { kubectl, getOrNull, listPods, deletePods, selector } from './kubectl.js';
 import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, hostRepoPath } from './instance.js';
@@ -228,6 +228,15 @@ export async function sessionCommand({ projectId, type, repoPath, spec }) {
 
 // Delete session pods (all of this instance's, a project's, or one type). The
 // PTYs attached to them were already destroyed by the caller.
+// The session pods that exist: [{ projectId, type }], including ones no PTY
+// is attached to (e.g. after a Loop restart).
+export async function listSessions() {
+  const pods = await listPods(selector({ 'loop.instance': instance.name, 'loop.kind': 'session' }));
+  return pods
+    .filter(p => !p.metadata.deletionTimestamp)
+    .map(p => ({ projectId: p.metadata.labels['loop.project'], type: p.metadata.labels['loop.session'] }));
+}
+
 export async function destroySessions({ projectId, type } = {}) {
   const sel = selector({
     'loop.instance': instance.name,

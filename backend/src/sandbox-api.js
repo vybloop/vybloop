@@ -14,7 +14,8 @@
 // being stored anywhere. Sandboxes get theirs through a Secret (see
 // runtime/k8s/sessions.js), never inline in a pod spec.
 //
-//   POST /sandbox-api/v1/events             { event: "agent-start" | "agent-done" }
+//   POST /sandbox-api/v1/events             { event: "agent-start" | "agent-done", session? }
+//                                           session: the agent's conversation id, if it has one
 //   POST /sandbox-api/v1/files?name=&caption=   body: the file (octet-stream)
 //   POST /sandbox-api/v1/git-credential     { host, owner } -> { username, password } | {}
 //   POST /sandbox-api/v1/workspace-changed  { git: bool }   something under /project changed
@@ -30,6 +31,7 @@ export const API_PREFIX = '/sandbox-api/v1';
 export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 
 const EVENTS = new Set(['agent-start', 'agent-done']);
+const SESSION_ID = /^[A-Za-z0-9-]{1,100}$/;
 
 // The signing key: LOOP_SANDBOX_API_KEY if set (base64), else a random key
 // generated once and kept at `path`.
@@ -65,11 +67,12 @@ export function verifyToken(key, token) {
 }
 
 // The Express router. Handlers (all may be async):
-//   onEvent(projectId, event)
+//   onRequest(projectId)                        optional; on every authenticated request
+//   onEvent(projectId, event, { session })
 //   storeFile(projectId, readable, { name, caption, size }) -> entry | null
 //   getCredential(projectId, { host, owner }) -> { username, password } | null
 //   onWorkspaceChanged(projectId, { git })
-export function sandboxApiRouter({ key, onEvent, storeFile, getCredential, onWorkspaceChanged }) {
+export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, getCredential, onWorkspaceChanged }) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -77,6 +80,7 @@ export function sandboxApiRouter({ key, onEvent, storeFile, getCredential, onWor
     const projectId = auth.startsWith('Bearer ') ? verifyToken(key, auth.slice(7).trim()) : null;
     if (!projectId) return res.status(401).json({ error: 'invalid sandbox token' });
     req.sandboxProject = projectId;
+    onRequest?.(projectId);
     next();
   });
 
@@ -90,7 +94,9 @@ export function sandboxApiRouter({ key, onEvent, storeFile, getCredential, onWor
   router.post('/events', json, safe(async (req, res) => {
     const event = req.body?.event;
     if (!EVENTS.has(event)) return res.status(400).json({ error: `unknown event: ${event}` });
-    await onEvent(req.sandboxProject, event);
+    const session = typeof req.body?.session === 'string' && SESSION_ID.test(req.body.session)
+      ? req.body.session : undefined;
+    await onEvent(req.sandboxProject, event, { session });
     res.status(204).end();
   }));
 

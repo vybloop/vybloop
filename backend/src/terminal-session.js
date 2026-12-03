@@ -28,9 +28,23 @@ export class TerminalSession {
     this.onExit = null;             // called when the underlying session exits
     this.onOutput = null;           // called on every chunk of PTY output
     this._monitorTimer = null;
+    this.startedAt = 0;
+  }
+
+  get clientCount() { return this.clients.size; }
+
+  // When the app last wrote to its terminal (ms), attached or not.
+  async lastActivity() {
+    try {
+      const { stdout } = await execFileAsync('tmux', tmuxArgs('display-message', '-p', '-t', this.sessionKey, '#{window_activity}'));
+      return Number(stdout.trim()) * 1000 || this.startedAt;
+    } catch {
+      return this.startedAt;
+    }
   }
 
   async start() {
+    this.startedAt = Date.now();
     await execFileAsync('tmux', tmuxArgs(
       'new-session', '-d',
       '-s', this.sessionKey,
@@ -158,7 +172,12 @@ export class DirectSession {
     this.onOutput = null;
     this._pty = null;
     this._clients = new Set();
+    this._lastOutput = 0;
   }
+
+  get clientCount() { return this._clients.size; }
+
+  async lastActivity() { return this._lastOutput; }
 
   async start() {
     const [file, ...args] = this.command;
@@ -173,8 +192,10 @@ export class DirectSession {
     });
 
     this.alive = true;
+    this._lastOutput = Date.now();
 
     this._pty.onData(data => {
+      this._lastOutput = Date.now();
       this.onOutput?.();
       const buf = Buffer.from(data);
       for (const ws of this._clients) {

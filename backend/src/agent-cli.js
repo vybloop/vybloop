@@ -96,7 +96,7 @@ function commonEnv(projectId) {
 // Every sandbox also mounts /claudeconfig and the agent CLIs at /opt/loop, runs
 // under an init (so orphaned children are reaped) and gets KVM when available.
 const AGENT_SPECS = {
-  claude: (projectId, caps) => ({
+  claude: (projectId, caps, { resume } = {}) => ({
     env: {
       CLAUDE_CONFIG_DIR: '/claudeconfig',
       // The CLI lives on a read-only shared volume (agent-toolchain.js); updates
@@ -108,6 +108,7 @@ const AGENT_SPECS = {
     argv: [
       'claude', '--dangerously-skip-permissions',
       '--append-system-prompt', agentInstructions(caps).join(' '),
+      ...(resume ? ['--resume', resume] : []),
     ],
   }),
   // The container is already the sandbox, so Codex's own sandbox and approval
@@ -124,8 +125,9 @@ const AGENT_SPECS = {
 // unknown type. The agent runs whichever CLI this project is set to (its own
 // choice, else the global default), resolved per session start, so two
 // workstreams of the same project can run different CLIs.
-export function sessionSpec(type, projectId, caps = {}) {
-  if (type === 'agent') return withApi(projectId, AGENT_SPECS[getAgentCli(projectId)](projectId, caps));
+// opts.resume: a conversation id to resume (Claude Code only).
+export function sessionSpec(type, projectId, caps = {}, opts = {}) {
+  if (type === 'agent') return withApi(projectId, AGENT_SPECS[getAgentCli(projectId)](projectId, caps, opts));
   if (type === 'shell') {
     return withApi(projectId, {
       env: { GIT_CONFIG_GLOBAL: '/claudeconfig/gitconfig', TZ: getTimezone(), ...EDITOR_ENV, LOOP_PROJECT_ID: projectId },

@@ -62,6 +62,9 @@ import {
   getProjectLabel,
   getHostPort,
   setProjectAgentCli,
+  setAgentSession,
+  markAgentResume,
+  takeAgentResume,
   setHostNetwork,
   AGENT_CLIS,
 } from './data.js';
@@ -76,6 +79,7 @@ import { startCredentialBroker } from './git-credential-broker.js';
 import { getGithubStatus, createRepo, listRepoTargets, getCredentialForOwner } from './git-auth.js';
 import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
 import { installSandboxClient } from './sandbox-client.js';
+import { idleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer } from './log-manager.js';
 
 // Publish a project's port mappings to connected clients. Starting a stack
@@ -144,7 +148,9 @@ setSandboxApi({
 });
 app.use(API_PREFIX, sandboxApiRouter({
   key: sandboxKey,
-  onEvent: (projectId, event) => {
+  onRequest: projectId => noteActivity(projectId),
+  onEvent: (projectId, event, { session }) => {
+    if (session) setAgentSession(projectId, session);
     if (event === 'agent-done') broadcastAgentDone(projectId);
     if (event === 'agent-start') setAgentBusy(projectId, true);
   },
@@ -913,7 +919,9 @@ async function getOrCreateSession(projectId, type, repoPath) {
   if (existing?.alive) return existing;
   if (existing) sessions.delete(key);
 
-  const spec = sessionSpec(type, projectId, runtime.capabilities());
+  // After the idle reaper stopped this agent, pick its conversation back up.
+  const resume = type === 'agent' ? takeAgentResume(projectId) : null;
+  const spec = sessionSpec(type, projectId, runtime.capabilities(), { resume });
   if (!spec) return null;
 
   const { terminalMode } = getConfig();
@@ -1101,6 +1109,8 @@ wss.on('connection', async (ws, req, projectId, sessionType) => {
 
   const ok = await session.attach(ws);
   ws.off('message', keepEarly);
+  noteActivity(projectId);
+  ws.on('close', () => noteActivity(projectId));
   if (!ok) {
     ws.close(1011, 'session not available');
     return;
@@ -1174,4 +1184,45 @@ server.listen(PORT, () => {
   console.log(`Loop server running on port ${PORT}`);
   // Stacks keep running while Loop restarts; pick their state back up.
   restoreComposeStates().catch(console.error);
+  if (idleMinutes()) {
+    startIdleReaper({ minutes: idleMinutes(), candidates: idleCandidates, reap: reapSandboxes });
+  }
 });
+
+// Idle reaping (idle-reaper.js). Sandboxes Loop has a PTY for report attached
+// clients and terminal output; pods without one (e.g. after a Loop restart)
+// only sandbox API calls. Nothing counts as idle from before Loop started.
+const loopStartedAt = Date.now();
+const SANDBOX_TYPES = ['agent', 'shell'];
+
+async function idleCandidates() {
+  const out = [];
+  const seen = new Set();
+  for (const [key, session] of sessions) {
+    const i = key.lastIndexOf(':');
+    const projectId = key.slice(0, i);
+    if (!SANDBOX_TYPES.includes(key.slice(i + 1))) continue;
+    seen.add(key);
+    out.push({
+      projectId,
+      attached: session.clientCount > 0,
+      lastActivity: Math.max(await session.lastActivity(), lastActivity(projectId), loopStartedAt),
+    });
+  }
+  for (const { projectId, type } of await runtime.listSessions()) {
+    if (!SANDBOX_TYPES.includes(type) || seen.has(sessionKey(projectId, type))) continue;
+    out.push({ projectId, attached: false, lastActivity: Math.max(lastActivity(projectId), loopStartedAt) });
+  }
+  return out;
+}
+
+async function reapSandboxes(projectId) {
+  // Someone may have connected since the check.
+  if (SANDBOX_TYPES.some(t => sessions.get(sessionKey(projectId, t))?.clientCount > 0)) return;
+  const pods = await runtime.listSessions();
+  if (sessions.has(sessionKey(projectId, 'agent')) || pods.some(p => p.projectId === projectId && p.type === 'agent')) {
+    markAgentResume(projectId);
+  }
+  for (const type of SANDBOX_TYPES) await destroyProjectSessions(projectId, type);
+  forgetActivity(projectId);
+}

@@ -1017,6 +1017,31 @@ export function setProjectAgentCli(id, cli) {
   return cli;
 }
 
+// The agent's current conversation id (from its hooks), kept so a sandbox
+// stopped while idle can resume it. markAgentResume() flags that the next
+// agent start should; takeAgentResume() returns the id once and clears the flag.
+export function setAgentSession(id, session) {
+  const project = projects.find(p => p.id === id);
+  if (!project || project.agentSession === session) return;
+  project.agentSession = session;
+  persist();
+}
+
+export function markAgentResume(id) {
+  const project = projects.find(p => p.id === id);
+  if (!project?.agentSession || project.agentResume) return;
+  project.agentResume = true;
+  persist();
+}
+
+export function takeAgentResume(id) {
+  const project = projects.find(p => p.id === id);
+  if (!project?.agentResume) return null;
+  delete project.agentResume;
+  persist();
+  return getAgentCli(id) === 'claude' ? project.agentSession || null : null;
+}
+
 // Whether this project's stack may use `network_mode: host` under the k8s
 // runtime (an explicit, per-project opt-in; the admission policy enforces it).
 // A workstream follows its parent unless it has its own setting.

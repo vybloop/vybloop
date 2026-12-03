@@ -18,7 +18,9 @@ const stored = [];
 const app = express();
 app.use(API_PREFIX, sandboxApiRouter({
   key,
-  onEvent: (projectId, event) => { calls.push({ kind: 'event', projectId, event }); },
+  onEvent: (projectId, event, { session } = {}) => {
+    calls.push({ kind: 'event', projectId, event, ...(session ? { session } : {}) });
+  },
   storeFile: async (projectId, body, meta) => {
     const chunks = [];
     for await (const c of body) chunks.push(c);
@@ -255,4 +257,19 @@ test('storeSharedFile keeps exactly the declared bytes, or nothing', async () =>
   await assert.rejects(storeSharedFile('demo', Readable.from([Buffer.from('too long')]), { name: 'x', size: 3 }));
   await assert.rejects(storeSharedFile('demo', Readable.from([Buffer.from('ab')]), { name: 'x', size: 3 }));
   assert.equal(listSharedFiles('demo').length, 1);
+});
+
+test('hook events carry the agent\'s session id from the hook input', async () => {
+  calls.length = 0;
+  const env = clientEnv('demo');
+  const input = JSON.stringify({ session_id: '8f2e0c1a-77b0-4d2c-9d3e-0a1b2c3d4e5f', hook_event_name: 'Stop' });
+  assert.equal((await runClient(['event', 'agent-done'], { env, input })).code, 0);
+  assert.deepEqual(calls.at(-1), { kind: 'event', projectId: 'demo', event: 'agent-done', session: '8f2e0c1a-77b0-4d2c-9d3e-0a1b2c3d4e5f' });
+  // Not JSON (or a Codex notify, which has no stdin input): no session.
+  assert.equal((await runClient(['event', 'agent-done'], { env, input: 'hello' })).code, 0);
+  assert.deepEqual(calls.at(-1), { kind: 'event', projectId: 'demo', event: 'agent-done' });
+  // Anything that isn't an id is dropped by the server.
+  const res = await post('/events', { token: tokenFor(key, 'demo'), body: { event: 'agent-done', session: '../../etc' } });
+  assert.equal(res.status, 204);
+  assert.deepEqual(calls.at(-1), { kind: 'event', projectId: 'demo', event: 'agent-done' });
 });

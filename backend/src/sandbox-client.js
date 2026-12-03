@@ -6,7 +6,7 @@
 //
 //   loop-api.js    a client for the hook scripts, the share tool and the git
 //                  credential helper:
-//                    loop-api.js event <agent-start|agent-done>
+//                    loop-api.js event <agent-start|agent-done>   (hook input on stdin)
 //                    loop-api.js share <file> <name> [caption]
 //                    loop-api.js git-credential get      (git's helper protocol)
 //                    loop-api.js workspace-changed [git]
@@ -39,13 +39,31 @@ async function call(path, { body, headers = {}, query, timeout = 15000 } = {}) {
   if (!res.ok) throw new Error(path + ': HTTP ' + res.status + ' ' + text);
   return text ? JSON.parse(text) : null;
 }
+// stdin if there is any (a hook's input), giving up after ms milliseconds.
+function readStdin(ms) {
+  if (process.stdin.isTTY) return Promise.resolve('');
+  return new Promise(resolve => {
+    let data = '';
+    const done = () => { clearTimeout(timer); process.stdin.pause(); resolve(data); };
+    const timer = setTimeout(done, ms);
+    process.stdin.on('data', d => { data += d; if (data.length > 1e6) done(); });
+    process.stdin.on('end', done);
+    process.stdin.on('error', done);
+  });
+}
 const json = obj => ({ body: JSON.stringify(obj), headers: { 'content-type': 'application/json' } });
 
 async function main() {
   switch (cmd) {
-    case 'event':
-      await call('/events', json({ event: args[0] }));
+    case 'event': {
+      // Claude Code hands hooks a JSON object on stdin; its session_id lets
+      // Loop resume the conversation if it stops this sandbox.
+      const input = await readStdin(1000);
+      let session;
+      try { session = JSON.parse(input).session_id; } catch {}
+      await call('/events', json({ event: args[0], ...(typeof session === 'string' ? { session } : {}) }));
       return;
+    }
     case 'workspace-changed':
       await call('/workspace-changed', json({ git: args[0] === 'git' }));
       return;
