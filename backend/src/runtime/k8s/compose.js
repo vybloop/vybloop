@@ -181,7 +181,8 @@ const RESTART = { no: 'Never', always: 'Always', 'unless-stopped': 'Always', 'on
 //                 release), extra annotations
 //   affinity      optional: the pod's affinity
 //   registry      image prefix for built images, e.g. 127.0.0.1:5005/loop/<instance>
-//   caps          { kvm, gpu, gpuCount, userns }
+//   caps          { kvm, gpu, gpuCount, userns, hostAccess } (hostAccess false:
+//                 KVM, GPUs and host networking are unavailable here)
 //   hostNetwork   whether this project may use network_mode: host
 //
 // Returns { builds, pod, volumes (Loop paths of the named volumes), warnings } or throws a TranslateError whose
@@ -294,6 +295,9 @@ export function translateStack(model, ctx) {
     // policy only for projects on its list).
     if (s.network_mode) {
       if (s.network_mode !== 'host') fail(`${where}: network_mode "${s.network_mode}" is not supported`);
+      if (ctx.caps.hostAccess === false) {
+        fail(`${where}: network_mode: host is not available on this Loop; publish "\${HOST_PORT}:<port>" instead`);
+      }
       if (!ctx.hostNetwork) {
         fail(`${where}: network_mode: host is not enabled for this project. Enable host networking in the project's settings, or publish "\${HOST_PORT}:<port>" instead`);
       }
@@ -351,6 +355,7 @@ export function translateStack(model, ctx) {
       const src = typeof d === 'string' ? d.split(':')[0] : d.source;
       const target = typeof d === 'string' ? (d.split(':')[1] || src) : d.target;
       if (src !== '/dev/kvm' || target !== '/dev/kvm') fail(`${where}: device "${src}" is not supported (only /dev/kvm)`);
+      if (ctx.caps.hostAccess === false) fail(`${where}: /dev/kvm is not available on this Loop`);
       if (!ctx.caps.kvm) fail(`${where}: asks for /dev/kvm, but this host has no KVM device plugin`);
       kvm = true;
       c.resources ??= { limits: {} };
@@ -359,6 +364,7 @@ export function translateStack(model, ctx) {
 
     const { out: res, gpu } = resources(s.deploy, where, ctx.caps.gpuCount || 0);
     if (gpu) {
+      if (ctx.caps.hostAccess === false) fail(`${where}: GPUs are not available on this Loop`);
       if (!ctx.caps.gpu) fail(`${where}: reserves a GPU, but this host has no GPU set up for Loop`);
       usesGpu = true;
       c.env = [

@@ -472,11 +472,12 @@ app.get('/api/projects/:id/stack-manifest', async (req, res) => {
   if (!project) return res.status(404).json({ error: 'not found' });
   if (!project.hasCompose) return res.status(400).json({ error: 'no compose file found' });
   const caps = runtime.capabilities();
+  const hostNetworkAvailable = caps.hostAccess !== false;
   try {
     const plan = await stackPlan(req.params.id, `/data/${req.params.id}/git`, caps);
-    res.json({ ok: true, ...plan });
+    res.json({ ok: true, hostNetworkAvailable, ...plan });
   } catch (err) {
-    if (isTranslateError(err) || err.status === 422) return res.json({ ok: false, error: err.message });
+    if (isTranslateError(err) || err.status === 422) return res.json({ ok: false, hostNetworkAvailable, error: err.message });
     sendError(res, err);
   }
 });
@@ -484,6 +485,9 @@ app.get('/api/projects/:id/stack-manifest', async (req, res) => {
 // Allow (or stop allowing) `network_mode: host` in this project's stack under
 // the k8s runtime. Body: { enabled }. Takes effect on the next Run.
 app.post('/api/projects/:id/host-network', (req, res) => {
+  if (req.body?.enabled === true && runtime.capabilities().hostAccess === false) {
+    return res.status(409).json({ error: 'host networking is not available on this Loop' });
+  }
   const enabled = setHostNetwork(req.params.id, req.body?.enabled === true);
   if (enabled === null) return res.status(404).json({ error: 'not found' });
   res.json({ hostNetwork: enabled });
@@ -1249,7 +1253,8 @@ pruneStorage();
 setInterval(pruneStorage, 24 * 60 * 60 * 1000).unref();
 
 const PORT = process.env.PORT || 9876;
-// Loop's pod is host-networked, so the port can already be taken on the host.
+// With Loop's pod on the host network (as install.sh runs it), the port can
+// already be taken on the host.
 server.on('error', err => {
   if (err.code !== 'EADDRINUSE') throw err;
   console.error(`[loop] ERROR: port ${PORT} is already in use. Loop binds it on the host (host networking); ` +

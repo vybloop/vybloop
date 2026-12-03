@@ -301,6 +301,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_HOST_PORTS` | `1` | `0`: published ports aren't bound on the node; apps are reached through their stack's Service (something else routes to it). |
 | `LOOP_APP_URL_TEMPLATE` | — | Each published dev-stack port's URL, instead of `http://<Loop's host>:<host port>`: `{project}`, `{kind}` (`dev`), `{port}` (container port); without `{port}` only the first published port gets one (`app-urls.js`). |
 | `LOOP_RELEASE_URL_TEMPLATE` | — | The same for releases (`{kind}` = `release`). |
+| `LOOP_HOST_ACCESS` | `1` | `0`: nothing on the node is Loop's to use. Loop doesn't read nodes (no node RBAC needed), KVM and GPUs are off whatever `LOOP_GPU_COUNT` says, and `network_mode: host`, `/dev/kvm` and GPU reservations fail as "not available on this Loop" (the host-networking opt-in is refused and hidden). Loop's own pod then needn't be on the host network either; that's the deployment's choice. |
 | `LOOP_STORAGE_CLAIM` | — | Keep data and state on this PersistentVolumeClaim instead of host directories (see "Storage on a claim"). |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 

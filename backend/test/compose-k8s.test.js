@@ -287,3 +287,14 @@ test('storage paths outside /data and /state, or with .., are refused', () => {
   assert.throws(() => mount('/data/demo/../../etc', 'x'), /not a Loop storage path/);
   assert.deepEqual(mount('/state', 'x').subPath, 'state');
 });
+
+test('without host access, KVM, GPUs and host networking are refused as unavailable', () => {
+  const caps = { kvm: false, gpu: false, gpuCount: 0, userns: true, hostAccess: false };
+  const gpu = svc({ deploy: { resources: { reservations: { devices: [{ driver: 'nvidia', count: 1, capabilities: [['gpu']] }] } } } });
+  assert.throws(() => translateStack(model({ os: svc({ devices: ['/dev/kvm:/dev/kvm'] }) }), ctx({ caps })), /\/dev\/kvm is not available on this Loop/);
+  assert.throws(() => translateStack(model({ ml: gpu }), ctx({ caps })), /GPUs are not available on this Loop/);
+  // Even for a project that had host networking enabled before.
+  assert.throws(() => translateStack(model({ srv: svc({ network_mode: 'host' }) }), ctx({ caps, hostNetwork: true })),
+    /network_mode: host is not available on this Loop/);
+  assert.ok(translateStack(model({ web: svc({ ports: [port(24001, 8080)] }) }), ctx({ caps })).pod);
+});

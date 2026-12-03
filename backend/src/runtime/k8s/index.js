@@ -15,21 +15,29 @@ import { instance } from './instance.js';
 // says whether KVM is there. GPUs, user namespaces and /dev/kvm's mode can't be
 // seen through the API, so install.sh passes what it found (and tested) on the
 // host.
+//
+// LOOP_HOST_ACCESS=0: nothing on the node is Loop's to use. Loop doesn't read
+// the node (so needs no access to nodes), and KVM, GPUs and network_mode: host
+// are refused as unavailable.
 async function init() {
+  const hostAccess = process.env.LOOP_HOST_ACCESS !== '0';
   let alloc = {};
-  try {
-    const nodes = (await getJson(['get', 'nodes'], { namespace: null })).items;
-    alloc = nodes[0]?.status?.allocatable || {};
-  } catch (err) {
-    console.error('[k8s] could not read the node (capabilities default to none):', err.message);
+  if (hostAccess) {
+    try {
+      const nodes = (await getJson(['get', 'nodes'], { namespace: null })).items;
+      alloc = nodes[0]?.status?.allocatable || {};
+    } catch (err) {
+      console.error('[k8s] could not read the node (capabilities default to none):', err.message);
+    }
   }
-  const gpuCount = Number(process.env.LOOP_GPU_COUNT || 0);
+  const gpuCount = hostAccess ? Number(process.env.LOOP_GPU_COUNT || 0) : 0;
   const caps = {
+    hostAccess,
     kvm: Number(String(alloc[KVM_RESOURCE] || '0').replace(/k$/, '000')) > 0,
     gpu: gpuCount > 0,
     gpuCount,
     userns: process.env.LOOP_USERNS !== '0',
-    kvmWorldRw: process.env.LOOP_KVM_WORLD_RW === '1',
+    kvmWorldRw: hostAccess && process.env.LOOP_KVM_WORLD_RW === '1',
   };
   setCapabilities(caps);
   console.log(`[k8s] capabilities: ${JSON.stringify(caps)}`);

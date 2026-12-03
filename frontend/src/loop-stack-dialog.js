@@ -176,7 +176,7 @@ class LoopStackDialog extends LitElement {
         <div class="section">Pod</div>
         <pre>${JSON.stringify(p.pod, null, 2)}</pre>
       ` : ''}
-      <label class="opt">
+      ${p.hostNetworkAvailable === false ? '' : html`<label class="opt">
         <input
           type="checkbox"
           .checked=${this._hostNetwork}
@@ -185,7 +185,7 @@ class LoopStackDialog extends LitElement {
         />
         <div>Allow host networking (<code>network_mode: host</code>) for this project
           <br /><span>The stack then shares the host's network instead of its own, and must listen on HOST_PORT itself. Takes effect on the next Run.</span></div>
-      </label>
+      </label>`}
     `;
   }
 
