@@ -313,6 +313,12 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_BUILDKIT_CACHE` | `10GB` | With `LOOP_BUILDKIT=pod`: the cache size BuildKit's GC keeps. |
 | `LOOP_BUILDKIT_MEMORY` | — | With `LOOP_BUILDKIT=pod`: the pod's memory limit (e.g. `4Gi`); a build that needs more fails out of memory. |
 | `LOOP_BUILDKIT_IMAGE` | `moby/buildkit:v0.35.1-rootless` | With `LOOP_BUILDKIT=pod`: the image it runs. |
+| `LOOP_AUTH_ISSUER` | — | Turns on the login check (see "Login check"): requests need a JWT from this issuer. |
+| `LOOP_AUTH_AUDIENCE` | — | The `aud` the tokens must carry (required with the issuer). |
+| `LOOP_AUTH_JWKS_URL` / `LOOP_AUTH_PUBLIC_KEY` / `LOOP_AUTH_PUBLIC_KEY_PATH` | — | The issuer's keys: a JWK set URL, or one PEM public key. |
+| `LOOP_AUTH_SUBJECTS` | — | Only these `sub`s (comma-separated) may use this Loop. |
+| `LOOP_AUTH_HEADER` | `authorization` | Header holding the token (`Bearer` in `Authorization`, bare in any other). |
+| `LOOP_ALLOWED_ORIGINS` | the request's host | With the login check: origins allowed to open WebSockets and send non-GET requests. |
 | `LOOP_STORAGE_CLAIM` | — | Keep data and state on this PersistentVolumeClaim instead of host directories (see "Storage on a claim"). |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
@@ -338,6 +344,15 @@ What a deployment in this mode needs (install.sh doesn't do it; it's for a diffe
 - `LOOP_SANDBOX_API_KEY` from a Secret, so the token key isn't a file on the shared volume.
 
 Bind mounts are subPaths of the repo's volume; the kubelet refuses a subPath that resolves outside its volume, but with a claim that volume is the whole claim. So `checkBindMounts()` (stack-plan.js) also refuses, before the pod is made, any bind mount that resolves outside the repo through a symlink (a commit can carry them too, so releases check as well). Named volumes' Loop paths are on the stack pod's `loop.volumes` annotation, which the Volumes dialog uses to tell which are in use.
+
+### Login check — `backend/src/auth.js`
+
+Off by default: Loop has no login of its own, and anyone who can reach its port can use it. With `LOOP_AUTH_ISSUER` set, every HTTP request (API, event streams, the frontend) and every WebSocket upgrade needs a JWT from that issuer, put there by whatever sits in front of Loop and handles sign-in; Loop never sees passwords or cookies. Two paths stay open: the sandbox API (its own tokens) and `GET /healthz` (for probes; Loop's Deployment uses it).
+
+- Signatures: RS256, ES256 or EdDSA, with keys from `LOOP_AUTH_JWKS_URL` (cached ten minutes; an unknown `kid` refetches, at most every 30 s, so key rotation needs no restart) or a fixed PEM. The key's type must match the token's `alg` (no `none`, no HMAC), so a token can't pick a weaker check.
+- Claims: `exp` required, `nbf` honoured (60 s leeway both ways), `iss`, `aud`, and `sub` against `LOOP_AUTH_SUBJECTS` if set. The verified claims are `req.user`.
+- Cross-site requests: a browser attaches cookies to another site's requests, so whatever turns a cookie into a token would vouch for them. WebSocket upgrades and non-GET requests are refused (403) when their `Origin` is neither `LOOP_ALLOWED_ORIGINS` nor the request's own host (`X-Forwarded-Host` first). The open CORS policy is dropped in this mode.
+- Settings that are incomplete (an issuer without audience or keys) stop Loop at startup rather than let it run open.
 
 ### BuildKit on demand — `runtime/k8s/buildkit.js`
 

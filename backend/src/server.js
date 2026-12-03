@@ -80,6 +80,7 @@ import {
 import { startCredentialBroker } from './git-credential-broker.js';
 import { getGithubStatus, createRepo, listRepoTargets, getCredentialForOwner } from './git-auth.js';
 import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
+import { authSettings, createAuth } from './auth.js';
 import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
 import {
@@ -173,7 +174,19 @@ app.use(API_PREFIX, sandboxApiRouter({
   onWorkspaceChanged: (projectId, { git }) => notifyWorkspaceChanged(projectId, { git }),
 }));
 
-app.use(cors());
+// For probes: no login, says nothing.
+app.get('/healthz', (req, res) => res.type('text/plain').send('ok'));
+
+// The optional login check (auth.js, LOOP_AUTH_*): everything below needs a
+// valid token. Misconfigured settings stop Loop here rather than run it open.
+const auth = createAuth(authSettings());
+if (auth) {
+  console.log('[auth] requests need a token from', process.env.LOOP_AUTH_ISSUER);
+  app.use(auth.middleware);
+} else {
+  // Without it, any origin may call the API (as before).
+  app.use(cors());
+}
 app.use(express.json({ limit: '50mb' }));
 
 // Serve built frontend
@@ -1147,11 +1160,13 @@ const wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
   // /api/projects/:id/ws/:type  (type = agent | shell | logs)
   const match = req.url.match(/^\/api\/projects\/([^/]+)\/ws\/([^/]+)$/);
-  if (match) {
-    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, match[1], match[2]));
-  } else {
-    socket.destroy();
-  }
+  if (!match) return socket.destroy();
+  const upgrade = () => wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, match[1], match[2]));
+  if (!auth) return upgrade();
+  auth.checkUpgrade(req).then(upgrade, err => {
+    const status = err.status === 403 ? '403 Forbidden' : '401 Unauthorized';
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  });
 });
 
 wss.on('connection', async (ws, req, projectId, sessionType) => {
