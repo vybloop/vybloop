@@ -11,7 +11,7 @@
 //                    loop-api.js git-credential get      (git's helper protocol)
 //                    loop-api.js workspace-changed [git]
 //   loop-watch.js  watches /project from inside the sandbox and reports
-//                  changes to Loop (runs as a sidecar of each session pod),
+//                  changes to Loop (runs next to the session's command, in its container),
 //                  through the loop-api.js next to it.
 import { writeFileSync } from 'fs';
 

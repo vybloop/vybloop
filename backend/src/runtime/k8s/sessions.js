@@ -51,14 +51,54 @@ export function sessionSecret({ projectId, type, spec }) {
   };
 }
 
-// The watcher sidecar's command: the spec's argv, unless the image has no
-// node (a project's sandbox fragment could remove it), in which case it idles
-// instead of crash-looping, since a native sidecar that never starts would
-// hold the whole pod back.
-function watcherCommand(argv) {
-  const quoted = argv.map(a => `'${String(a).replace(/'/g, `'\\''`)}'`).join(' ');
-  return ['sh', '-c', `command -v node >/dev/null 2>&1 && exec ${quoted}; echo "loop-watch: no node in this image; workspace changes are not reported" >&2; exec sleep infinity`];
-}
+// The main container's process. It starts the session's companions, then
+// becomes the session's own command ("$@"), keeping its pid, its TTY and the
+// terminal's foreground. $1 is the watcher's command line (or empty).
+//   - The workspace watcher, in this container rather than a sidecar: under
+//     some sandboxed runtimes (gVisor) inotify doesn't see writes another
+//     container makes to a shared volume. Restarted if it exits (an agent
+//     may kill stray node processes); skipped if the image has no node.
+//     Its output goes to /tmp/loop-watch.log, not the terminal.
+//   - Terminal resizes, as SIGWINCH to the terminal's foreground process
+//     group: some runtimes (gVisor) change the TTY's size on attach without
+//     signalling it, so full-screen programs keep drawing at the old size.
+//     Where the kernel already signals, the extra signal changes nothing.
+export const MAIN_SCRIPT = `
+main=$$
+watch=$1; shift
+if [ -n "$watch" ] && command -v node >/dev/null 2>&1; then
+  ( while kill -0 "$main" 2>/dev/null; do
+      sh -c "$watch" >>/tmp/loop-watch.log 2>&1
+      sleep 2
+    done ) </dev/null >/dev/null 2>&1 &
+fi
+# The resize relay, in a session of its own (setsid): in the terminal's
+# session it would be a background process group once a job takes the
+# foreground, and job control then refuses its stty.
+relay='
+  last=
+  while kill -0 "$1" 2>/dev/null; do
+    size=$(stty -F "/proc/$1/fd/0" size 2>/dev/null)
+    if [ -n "$size" ] && [ "$size" != "$last" ]; then
+      if [ -n "$last" ]; then
+        # tpgid: the 6th field after the command name and its ") ".
+        pg=$(sed "s/.*) //" "/proc/$1/stat" 2>/dev/null | cut -d" " -f6)
+        # The kill program, not the builtin: the one in dash takes no process group.
+        [ "\${pg:-0}" -gt 0 ] 2>/dev/null && env kill -WINCH -- "-$pg" 2>/dev/null
+      fi
+      last=$size
+    fi
+    sleep 0.5
+  done'
+if command -v setsid >/dev/null 2>&1; then
+  setsid sh -c "$relay" loop-resize "$main" </dev/null >/dev/null 2>&1 &
+else
+  sh -c "$relay" loop-resize "$main" </dev/null >/dev/null 2>&1 &
+fi
+exec "$@"
+`;
+
+const shellQuote = argv => argv.map(a => `'${String(a).replace(/'/g, `'\\''`)}'`).join(' ');
 
 // The pod for a session spec (agent-cli.js sessionSpec), with `image` as given.
 export function sessionPod({ projectId, type, spec, image }) {
@@ -76,20 +116,6 @@ export function sessionPod({ projectId, type, spec, image }) {
     { path: '/state/claudeconfig', name: 'claudeconfig', mountPath: '/claudeconfig' },
     { path: '/state/agents', name: 'agents', mountPath: '/opt/loop', readOnly: true },
   ]);
-  // A native sidecar (an init container that keeps running): starts before the
-  // main container, and the pod still ends when the main process exits.
-  const initContainers = spec.watcher ? [{
-    name: 'watch',
-    image,
-    restartPolicy: 'Always',
-    command: watcherCommand(spec.watcher.argv),
-    workingDir: '/project',
-    env,
-    volumeMounts: mounts,
-    // Its own small allowance (it uses ~100 MB), so it isn't charged a
-    // namespace's default container limit on top of the sandbox's.
-    resources: { requests: { cpu: '10m', memory: '64Mi' }, limits: { memory: '512Mi' } },
-  }] : [];
   const limits = {};
   if (caps.kvm) limits[KVM_RESOURCE] = 1;
   // Every sandbox sees every GPU, as with Docker's `--gpus all` (see
@@ -126,7 +152,10 @@ export function sessionPod({ projectId, type, spec, image }) {
       containers: [{
         name: 'main',
         image,
-        command: spec.argv,
+        // `$$` doubled: Kubernetes expands $(VAR) in a command and reads $$ as an
+        // escaped $, so the script's own $$ would arrive as a bare $.
+        command: ['sh', '-c', MAIN_SCRIPT.split('$').join('$$'), 'loop-session',
+          spec.watcher ? shellQuote(spec.watcher.argv) : '', ...spec.argv],
         workingDir: '/project',
         tty: true,
         stdin: true,
@@ -134,7 +163,6 @@ export function sessionPod({ projectId, type, spec, image }) {
         ...(Object.keys(limits).length ? { resources: { limits } } : {}),
         volumeMounts: mounts,
       }],
-      ...(initContainers.length ? { initContainers } : {}),
       volumes,
     },
   };

@@ -1,7 +1,7 @@
 import './setup.js';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawn, execFileSync } from 'child_process';
@@ -176,7 +176,7 @@ test('watcher reports worktree and git changes', async (t) => {
   assert.ok(await waitFor(() => changed().some(c => c.git)), 'no git report for a commit');
 });
 
-test('session pods get the token through a Secret and the watcher as a native sidecar', async () => {
+test('session pods get the token through a Secret and run the watcher in their container', async () => {
   const { setSandboxApi, sessionSpec } = await import('../src/agent-cli.js');
   const { sessionPod, sessionSecret } = await import('../src/runtime/k8s/sessions.js');
   setSandboxApi({ url: 'http://loop.example:9876/sandbox-api/v1', tokenFor: id => tokenFor(key, id) });
@@ -189,12 +189,36 @@ test('session pods get the token through a Secret and the watcher as a native si
     const tokenEnv = main.env.find(e => e.name === 'LOOP_SANDBOX_TOKEN');
     assert.equal(tokenEnv.valueFrom.secretKeyRef.name, sessionSecret({ projectId: 'demo', type, spec }).metadata.name);
     assert.equal(main.env.find(e => e.name === 'LOOP_API_URL').value, 'http://loop.example:9876/sandbox-api/v1');
-    const [watch] = pod.spec.initContainers;
-    assert.equal(watch.name, 'watch');
-    assert.equal(watch.restartPolicy, 'Always');
-    assert.deepEqual(watch.volumeMounts, main.volumeMounts);
+    // The watcher runs in the main container (see MAIN_SCRIPT), not a sidecar.
+    assert.equal(pod.spec.initContainers, undefined);
+    assert.deepEqual(main.command.slice(0, 2), ['sh', '-c']);
+    // What the container gets after Kubernetes' $(VAR) expansion ($$ -> $) is the script itself.
+    const { MAIN_SCRIPT } = await import('../src/runtime/k8s/sessions.js');
+    assert.equal(main.command[2].split('$$').join('$'), MAIN_SCRIPT);
+    assert.match(main.command[4], /loop-watch\.js/);
+    assert.deepEqual(main.command.slice(5), spec.argv);
     assert.equal(sessionSecret({ projectId: 'demo', type, spec }).stringData.LOOP_SANDBOX_TOKEN, tokenFor(key, 'demo'));
   }
+});
+
+test('the session wrapper becomes the command, and keeps the watcher running', async () => {
+  const { MAIN_SCRIPT } = await import('../src/runtime/k8s/sessions.js');
+  // A stray quote inside the relay's single-quoted script would end it early.
+  execFileSync('sh', ['-n', '-c', MAIN_SCRIPT]);
+  const relay = MAIN_SCRIPT.slice(MAIN_SCRIPT.indexOf("relay='") + 7, MAIN_SCRIPT.indexOf("'\nif command -v setsid"));
+  execFileSync('sh', ['-n', '-c', relay]);
+  assert.match(relay, /env kill -WINCH/);
+  const marks = join(dir, `watch-${Math.random().toString(36).slice(2)}`);
+  // The "watcher" records each start and exits after a moment, like one an agent killed.
+  const watcher = `echo start >> '${marks}'; sleep 0.3`;
+  const p = spawn('sh', ['-c', MAIN_SCRIPT, 'loop-session', watcher, 'sh', '-c', 'echo "pid $$"; sleep 3'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  p.stdout.on('data', d => { out += d; });
+  const code = await new Promise(resolve => p.on('close', resolve));
+  assert.equal(code, 0);
+  assert.equal(out.trim(), `pid ${p.pid}`, 'the command runs as the wrapper itself (exec), keeping its pid');
+  const starts = readFileSync(marks, 'utf8').trim().split('\n').length;
+  assert.ok(starts >= 2, `the watcher is restarted after it exits (started ${starts} times)`);
 });
 
 // The shell scripts as Loop writes them, pointed at the test client.
