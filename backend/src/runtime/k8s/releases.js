@@ -1,15 +1,19 @@
 // A project's release under k8s: its compose stack, built from a release
 // directory (an export of one commit; see ../../releases.js) and run as the
-// pod release-<id>, with its own HOST_PORT, named volumes and Service. Run/Stop
-// never touches it, and it survives Loop restarts like any pod.
+// single-replica Deployment release-<id>, with its own HOST_PORT, named
+// volumes and Service. Run/Stop never touches it. Being a Deployment, its pod
+// comes back when the node is drained or lost, not only across Loop restarts
+// (a bare Pod would just be gone). Older Loop versions ran the bare Pod
+// release-<id>; it's replaced on the next deploy.
 import { getHostNetwork, getReleasePort, getAppAccess } from '../../data.js';
 import { composeModel } from './compose-config.js';
 import { translateStack, releasePodName, isTranslateError } from './compose.js';
 import { instance, storageMount, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { checkBindMounts } from './stack-plan.js';
 import { capabilities } from './sessions.js';
-import { kubectl, getOrNull } from './kubectl.js';
-import { runStackPod, deletePodAndService, podPorts, podState, setPodAccess } from './stacks.js';
+import { kubectl, getOrNull, listPods, selector } from './kubectl.js';
+import { runStackPod, deletePod, deletePodAndService, podPortsOf, podState, setPodAccess } from './stacks.js';
+import { TranslateError } from './compose.js';
 
 const ups = new Map(); // id -> { proc, cancelled }
 
@@ -37,9 +41,64 @@ export async function releasePlan(id, dir, n) {
     caps: capabilities(),
     hostNetwork: getHostNetwork(id),
     hostPorts: process.env.LOOP_HOST_PORTS !== '0',
+    // A release is meant to keep running: a service with no `restart` key
+    // restarts like `restart: always` (in a Deployment, a pod whose
+    // containers have all stopped is replaced at once, with no backoff).
+    restartDefault: 'Always',
     // Which release the running pod is (releaseState).
     annotations: { 'loop.release': String(n) },
   });
+}
+
+// The Deployment running a release's pod. One replica, replaced by Recreate:
+// the volumes are on a ReadWriteOnce claim or the node's disk, and two pods
+// would share named volumes (and host ports). `stamp` marks this deploy's pod
+// (a redeploy of the same spec still replaces the pod). Containers keep their
+// own restart policy; the pod must say Always.
+export function releaseDeployment(pod, stamp) {
+  const podPolicy = pod.spec.restartPolicy;
+  const containers = pod.spec.containers.map(c => (c.restartPolicy || podPolicy === 'Always' ? c : { ...c, restartPolicy: podPolicy }));
+  if (!containers.some(c => (c.restartPolicy || 'Always') === 'Always')) {
+    throw new TranslateError('a release needs a service that keeps running: every service has restart "no" or "on-failure"');
+  }
+  const labels = pod.metadata.labels;
+  return {
+    apiVersion: 'apps/v1',
+    kind: 'Deployment',
+    metadata: { name: pod.metadata.name, labels },
+    spec: {
+      replicas: 1,
+      strategy: { type: 'Recreate' },
+      // Loop keeps its own release history; old ReplicaSets would only pin images.
+      revisionHistoryLimit: 0,
+      selector: { matchLabels: labels },
+      template: {
+        metadata: { labels, annotations: { ...pod.metadata.annotations, 'loop.deployed': stamp } },
+        spec: { ...pod.spec, restartPolicy: 'Always', containers },
+      },
+    },
+  };
+}
+
+const podSelector = (id) => selector({ 'loop.instance': instance.name, 'loop.project': id, 'loop.stack': 'release' });
+
+// The release's current pod: during a rollout the new one, not the one being
+// deleted. null when there's none.
+async function releasePod(id, stamp) {
+  const pods = (await listPods(podSelector(id)))
+    .filter(p => !stamp || p.metadata.annotations?.['loop.deployed'] === stamp)
+    .sort((a, b) => Boolean(a.metadata.deletionTimestamp) - Boolean(b.metadata.deletionTimestamp)
+      || b.metadata.creationTimestamp.localeCompare(a.metadata.creationTimestamp));
+  return pods[0] || null;
+}
+
+// Apply the Deployment, after removing a bare release Pod an older Loop made.
+async function startRelease(id, pod) {
+  const stamp = new Date().toISOString();
+  const deployment = releaseDeployment(pod, stamp);
+  await deletePod(pod.metadata.name);
+  await kubectl(['apply', '-f', '-'], { input: JSON.stringify(deployment) });
+  return () => releasePod(id, stamp);
 }
 
 // Build and start the release, replacing the running one. The old pod keeps
@@ -57,7 +116,10 @@ export async function releaseUp(id, dir, n, buf) {
       throw err;
     }
     buf.add(`[loop] Release stack: ${plan.pod.spec.containers.map(c => c.name).join(', ')} (HOST_PORT=${getReleasePort(id)})`);
-    await runStackPod({ id, plan, repoPath: dir, entry, buf, access: getAppAccess(id, 'release') });
+    // Checked before the build, so a release that can't run fails early.
+    try { releaseDeployment(plan.pod, ''); } catch (err) { buf.add(`[loop] ${err.message}`); throw err; }
+    await runStackPod({ id, plan, repoPath: dir, entry, buf, access: getAppAccess(id, 'release'),
+      start: pod => startRelease(id, pod) });
   } finally {
     if (ups.get(id) === entry) ups.delete(id);
   }
@@ -72,6 +134,8 @@ export function cancelReleaseUp(id) {
 
 export async function releaseDown(id) {
   cancelReleaseUp(id);
+  // Foreground: returns once the pod is gone too (its volumes are free).
+  await kubectl(['delete', 'deployment', releasePodName(id), '--ignore-not-found', '--cascade=foreground', '--wait=true'], { timeout: 120_000 });
   await deletePodAndService(releasePodName(id), `${id} release`);
 }
 
@@ -79,19 +143,28 @@ export async function releaseDown(id) {
 // 'crashing' | 'failed' | 'stopping'; release the number of the release the
 // pod runs, or null when there's no pod.
 export async function releaseState(id) {
-  const pod = await getOrNull('pod', releasePodName(id));
-  const n = Number(pod?.metadata?.annotations?.['loop.release']);
+  const pod = await releasePod(id);
+  if (!pod) {
+    // Between pods (a node drained, a pod replaced): the Deployment is still there.
+    const d = await getOrNull('deployment', releasePodName(id));
+    if (!d || d.metadata.deletionTimestamp) return { state: d ? 'stopping' : 'stopped', release: null };
+    const n = Number(d.spec.template.metadata?.annotations?.['loop.release']);
+    return { state: 'starting', release: Number.isInteger(n) ? n : null };
+  }
+  const n = Number(pod.metadata?.annotations?.['loop.release']);
   return { state: podState(pod), release: Number.isInteger(n) ? n : null };
 }
 
-export function releasePorts(id) {
-  return podPorts(releasePodName(id), id, getReleasePort(id));
+export async function releasePorts(id) {
+  return podPortsOf(await releasePod(id), getReleasePort(id));
 }
 
 // The last `tail` lines of every container, as "<service> | <line>".
 export async function releaseLogs(id, tail = 500) {
   try {
-    const out = await kubectl(['logs', releasePodName(id), '--all-containers', '--prefix', `--tail=${tail}`, '--max-log-requests=20']);
+    const pod = await releasePod(id);
+    if (!pod) return [];
+    const out = await kubectl(['logs', pod.metadata.name, '--all-containers', '--prefix', `--tail=${tail}`, '--max-log-requests=20']);
     return out.split('\n').filter(Boolean).map(l => {
       const m = l.match(/^\[pod\/[^/]+\/([^\]]+)\] (.*)$/);
       return m ? `${m[1]} | ${m[2]}` : l;

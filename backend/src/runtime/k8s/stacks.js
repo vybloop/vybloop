@@ -121,9 +121,10 @@ export function logStackState(id, buf) {
   return logPodState(stackPodName(id), buf);
 }
 
-export async function logPodState(name, buf) {
+// `pod`: a pod's name, or a function that finds the pod (null: none yet).
+export async function logPodState(pod, buf) {
   try {
-    const p = await getOrNull('pod', name);
+    const p = typeof pod === 'function' ? await pod() : await getOrNull('pod', pod);
     if (!p) {
       buf.add('[loop]   (no stack pod yet: still building)');
       return;
@@ -176,9 +177,10 @@ export async function stackUp(id, repoPath, buf) {
 
 // The part of starting a stack pod that dev stacks and releases share: build
 // the plan's images, replace the pod, publish its Service, and wait for its
-// containers. `entry` ({ proc, cancelled }) lets a caller cancel it.
-export async function runStackPod({ id, plan, repoPath, entry, buf, started = Date.now(), access }) {
-  const name = plan.pod.metadata.name;
+// containers. `entry` ({ proc, cancelled }) lets a caller cancel it. The pod
+// is created as a bare Pod unless `start` makes it some other way: it gets the
+// pod (images filled in) and resolves to a function that finds the new pod.
+export async function runStackPod({ id, plan, repoPath, entry, buf, started = Date.now(), access, start = createPod }) {
   for (const w of plan.warnings) buf.add(`[loop] Note: ${w}`);
 
   const built = {};
@@ -195,8 +197,7 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   if (entry.cancelled) throw new Cancelled();
 
   if (plan.pod.spec.hostNetwork) await syncHostNetworkPolicy();
-  await deletePod(name);
-  await kubectl(['create', '-f', '-'], { input: fillImages(plan.pod, built) });
+  const findPod = await start(fillImages(plan.pod, built));
   const logsSince = new Date().toISOString();
   await publishPod(plan.pod, access, buf);
 
@@ -205,31 +206,37 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   let lastBeat = Date.now();
   while (true) {
     if (entry.cancelled) throw new Cancelled();
-    const p = await getOrNull('pod', name);
+    const p = await findPod();
     const statuses = p?.status?.containerStatuses || [];
     const initFailed = (p?.status?.initContainerStatuses || []).find(s => s.state?.terminated?.exitCode);
     const stuck = [...(p?.status?.initContainerStatuses || []), ...statuses]
       .find(s => /ErrImagePull|ImagePullBackOff|InvalidImageName|CreateContainerConfigError|CreateContainerError|RunContainerError/.test(s.state?.waiting?.reason || ''));
     if (p?.status?.phase === 'Failed' || initFailed || stuck) {
       buf.add(`[loop] The stack failed to start after ${secs(Date.now() - started)}:`);
-      await logPodState(name, buf);
+      await logPodState(findPod, buf);
       throw new Error('stack failed to start');
     }
     if (statuses.length && statuses.every(s => s.state?.running || s.state?.terminated)) break;
     if (Date.now() - started > START_TIMEOUT_MS) {
-      await logPodState(name, buf);
+      await logPodState(findPod, buf);
       throw new Error('stack did not start in time');
     }
     if (Date.now() - lastBeat > HEARTBEAT_MS) {
       lastBeat = Date.now();
       buf.add(`[loop] Stack still starting: ${secs(Date.now() - started)} elapsed. State:`);
-      await logPodState(name, buf);
+      await logPodState(findPod, buf);
     }
     await new Promise(r => setTimeout(r, 1000));
   }
   buf.add(`[loop] Stack started in ${secs(Date.now() - started)}. State:`);
-  await logPodState(name, buf);
+  await logPodState(findPod, buf);
   return logsSince;
+}
+
+async function createPod(pod) {
+  await deletePod(pod.metadata.name);
+  await kubectl(['create', '-f', '-'], { input: pod });
+  return () => getOrNull('pod', pod.metadata.name);
 }
 
 export function deletePod(name) {
@@ -303,7 +310,10 @@ export function stackPorts(id) {
 // A stack pod's published ports. `id` is its project (for HOST_PORT under
 // host networking).
 export async function podPorts(name, id, hostPort = getHostPort(id)) {
-  const p = await getOrNull('pod', name);
+  return podPortsOf(await getOrNull('pod', name), hostPort);
+}
+
+export async function podPortsOf(p, hostPort) {
   if (!p || p.status?.phase !== 'Running') return [];
   if (p.spec.hostNetwork) {
     return hostPort && await isListening(hostPort) ? [{ containerPort: hostPort, protocol: 'tcp', hostPort }] : [];

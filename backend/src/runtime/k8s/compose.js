@@ -186,6 +186,8 @@ const RESTART = { no: 'Never', always: 'Always', 'unless-stopped': 'Always', 'on
 //   caps          { kvm, gpu, gpuCount, userns, hostAccess } (hostAccess false:
 //                 KVM, GPUs and host networking are unavailable here)
 //   hostNetwork   whether this project may use network_mode: host
+//   restartDefault  optional: the restart policy of a service with no
+//                 `restart` key (default Never, as compose's "no")
 //
 // Returns { builds, pod, volumes (Loop paths of the named volumes), warnings } or throws a TranslateError whose
 // message is meant for the user. builds are in dependency order: { service,
@@ -285,7 +287,7 @@ export function translateStack(model, ctx) {
     if (env.length) c.env = env;
     if (s.user != null && s.user !== '') c.securityContext = userSecurity(s.user, where);
     if (s.init) init = true;
-    const restart = s.restart ? RESTART[s.restart.split(':')[0]] : 'Never';
+    const restart = s.restart ? RESTART[s.restart.split(':')[0]] : (ctx.restartDefault || 'Never');
     if (!restart) fail(`${where}: restart "${s.restart}" is not supported`);
     restarts.set(c, restart);
     if (s.healthcheck) {

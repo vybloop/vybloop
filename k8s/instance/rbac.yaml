@@ -1,5 +1,5 @@
-# Loop's ServiceAccount: full control of pods in its own work namespace (guarded
-# by the admission policy in policy.yaml), the session token Secrets there, the
+# Loop's ServiceAccount: full control of pods (and Deployments, for releases) in
+# its own work namespace (guarded by the admission policy in policy.yaml), the session token Secrets there, the
 # policy ConfigMap there, and
 # read-only access to nodes (to see which device plugins exist). Nothing else.
 apiVersion: v1
@@ -27,6 +27,11 @@ rules:
     resources: [configmaps]
     resourceNames: [loop-policy]
     verbs: [get, update, patch]
+  # Releases run as Deployments (their pods come back after a node drain).
+  # The pods they make are checked by the admission policy like any other.
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
   # A Service in front of each stack, for whatever routes hostnames to apps.
   - apiGroups: [""]
     resources: [services]
