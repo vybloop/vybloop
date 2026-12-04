@@ -1,11 +1,18 @@
 // GitHub authentication: acts as the "VybLoop" GitHub App when configured,
-// otherwise falls back to a Personal Access Token ("PAT mode").
+// asks a broker service for App credentials when one is configured
+// (github-broker.js), otherwise falls back to a Personal Access Token
+// ("PAT mode").
 //
 // App mode mints short-lived *installation access tokens* on demand (they
 // expire ~1h), so callers must never cache them in a remote URL — the git
 // credential broker (git-credential-broker.js) requests a fresh one per git op.
 import { readFileSync, existsSync } from 'fs';
 import { createSign } from 'crypto';
+import { brokerFromEnv } from './github-broker.js';
+
+// Set: the App's installations and tokens come from the broker; Loop holds
+// no App key. The settings UI sees it as App mode.
+const broker = brokerFromEnv(process.env);
 
 const APP_ID = process.env.GITHUB_APP_ID || '';
 const APP_SLUG = process.env.GITHUB_APP_SLUG || 'vybloop';
@@ -105,7 +112,15 @@ async function findInstallationForOwner(owner) {
 // no way to authenticate. App mode uses an installation token; PAT mode uses
 // the token as the username (GitHub accepts either field).
 export async function getCredentialForOwner(owner) {
-  if (appConfigured()) {
+  if (broker) {
+    try {
+      const token = await broker.token(owner);
+      if (token) return { username: 'x-access-token', password: token };
+      console.warn(`[git-auth] the GitHub broker has no installation for "${owner}"`);
+    } catch (e) {
+      console.error('[git-auth] broker credential error:', e.message);
+    }
+  } else if (appConfigured()) {
     try {
       const inst = await findInstallationForOwner(owner);
       if (inst) {
@@ -133,6 +148,28 @@ function manageUrlFor(install) {
 export async function getGithubStatus() {
   const installUrl = `https://github.com/apps/${APP_SLUG}/installations/new`;
   const pat = { configured: !!patValue(), fromEnv: patFromEnv() };
+
+  if (broker) {
+    let installations = [];
+    let url = installUrl;
+    let error = null;
+    try {
+      const data = await broker.installations();
+      installations = data.installations;
+      url = data.installUrl || installUrl;
+    } catch (e) {
+      error = e.message;
+    }
+    return {
+      mode: 'app',
+      slug: APP_SLUG,
+      installUrl: url,
+      installations,
+      canCreateRepos: installations.some(i => i.canCreateRepos),
+      error,
+      pat,
+    };
+  }
 
   if (appConfigured()) {
     let installations = [];
@@ -176,7 +213,7 @@ export async function getGithubStatus() {
 // installation on an organization where we have Administration access. PAT mode:
 // the token's own user account (resolved for display). Empty => can't create.
 export async function listRepoTargets() {
-  if (appConfigured()) {
+  if (broker || appConfigured()) {
     const status = await getGithubStatus();
     return status.installations
       .filter(i => i.canCreateRepos)
@@ -216,7 +253,7 @@ async function ghJson(url, token, body) {
 
 export async function createRepo({ name, isPrivate = false, owner }) {
   const body = { name, private: isPrivate, auto_init: true };
-  if (appConfigured()) {
+  if (broker || appConfigured()) {
     const status = await getGithubStatus();
     const targets = status.installations.filter(i => i.canCreateRepos);
     // Honor the requested owner; otherwise default to the first eligible target.
@@ -226,6 +263,9 @@ export async function createRepo({ name, isPrivate = false, owner }) {
     if (!target) {
       return { error: 'The GitHub App cannot create repositories here. Install it on an organization with Administration access, or paste an existing repository URL instead.' };
     }
+    // The broker creates it (it may hold credentials an installation token
+    // lacks, e.g. for a personal account).
+    if (broker) return broker.createRepo({ name, isPrivate, owner: target.account });
     const token = await getInstallationToken(target.id);
     return ghJson(`https://api.github.com/orgs/${target.account}/repos`, token, body);
   }

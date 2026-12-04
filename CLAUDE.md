@@ -257,10 +257,11 @@ Because the store is keyed by the opaque project id, workstreams get their own f
 
 ### GitHub authentication — `backend/src/git-auth.js` + `backend/src/git-credential-broker.js`
 
-Two modes, chosen automatically:
+Three modes, chosen automatically:
 
 - **GitHub App mode** ("VybLoop") — active when `GITHUB_APP_ID` is set and the private key is readable (`GITHUB_APP_PRIVATE_KEY_PATH`; the pem lives at the instance root, git-ignored, and install.sh stores it as the `loop-github-app` Secret, mounted read-only at `/secrets/github-app.pem`). `git-auth.js` signs an RS256 JWT (built-in `crypto`, no dep), lists installations, and mints short-lived **installation access tokens** (cached, refreshed when <5 min remain). Users grant repo access by *installing the app on GitHub*, not by pasting a token.
-- **PAT mode** (fallback) — when no App is configured, uses `GITHUB_TOKEN` (env) or the value set via the settings UI (persisted as `config.githubPat`).
+- **Broker mode** — active when `LOOP_GITHUB_BROKER_URL` is set (`github-broker.js`; takes precedence over a local App). Loop holds no App key: a separate service that owns the App answers `GET <url>/installations` (`{ installUrl, installations: [{ id, account, type, manageUrl, canCreateRepos }] }`) and `POST <url>/token` with `{ "owner": "<login>" }` (`{ token, expiresAt }`, or 404 when it has no installation for that account), and `POST <url>/repos` with `{ name, private, owner }` (`{ url, htmlUrl }`, or an error status with `{ error }` shown to the user; Loop sends repo creation there for any owner the installations list marks `canCreateRepos`, which may include a personal account), and decides which installations this Loop may use. Each call carries `Authorization: Bearer <LOOP_GITHUB_BROKER_TOKEN_FILE's contents>` if that file is set, read again every call (a projected service-account token rotates in place). Tokens are cached per owner until 5 min before they expire. The settings UI shows it as App mode, with the broker's `installUrl`.
+- **PAT mode** (fallback) — when no App or broker is configured, uses `GITHUB_TOKEN` (env) or the value set via the settings UI (persisted as `config.githubPat`).
 
 **Credential delivery**: Because installation tokens expire (~1h), nothing is baked into the clone URL (the old PAT behaviour via `injectGithubToken` is gone — clones use clean URLs). Instead a **git credential helper** mints a fresh credential per git op. `git-credential-broker.js` writes the helper script `loop-git-credential.js` and a shared `gitconfig` (`credential.helper` + `credential.useHttpPath=true`) into `/claudeconfig`. In a sandbox the helper asks the sandbox API (`POST /git-credential`); Loop's own git asks the broker on `/tmp/loop-git-credential.sock`, inside Loop's container where no sandbox can reach it. Both the backend process and the sandboxes set `GIT_CONFIG_GLOBAL=/claudeconfig/gitconfig`, so backend pushes/fetches and in-container agent git all authenticate identically. The same `gitconfig` also sets `core.editor=nano` (nano is installed in `inner-container/Dockerfile`, and the sessions export `EDITOR`/`VISUAL` too), so interactive git in the shell tab — `git commit` with no `-m`, `rebase -i` — opens an editor instead of failing. The helper derives the repo owner from the request path and asks the broker, which returns `getCredentialForOwner(owner)`.
 
@@ -322,6 +323,8 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_AUTH_HEADER` | `authorization` | Header holding the token (`Bearer` in `Authorization`, bare in any other). |
 | `LOOP_ALLOWED_ORIGINS` | the request's host | With the login check: origins allowed to open WebSockets and send non-GET requests. |
 | `LOOP_STORAGE_CLAIM` | — | Keep data and state on this PersistentVolumeClaim instead of host directories (see "Storage on a claim"). |
+| `LOOP_GITHUB_BROKER_URL` | — | Get GitHub App installations and tokens from this service instead of a local App key (see "GitHub authentication"). |
+| `LOOP_GITHUB_BROKER_TOKEN_FILE` | — | With the broker: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
 Settings in `.env` reach Loop through the `loop-env` Secret, which `install.sh` writes (not `dev.sh`).
