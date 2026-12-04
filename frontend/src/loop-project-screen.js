@@ -2339,11 +2339,19 @@ class LoopProjectScreen extends LitElement {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    const webgl = new WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
+    // Size the terminal and follow its container before anything optional:
+    // if the WebGL renderer can't start (no WebGL2: hardware acceleration
+    // off, a blocklisted GPU, a remote desktop), xterm keeps its DOM
+    // renderer, and the terminal must still fill its pane.
     fit.fit();
     new ResizeObserver(() => fit?.fit()).observe(el);
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      term.loadAddon(webgl);
+    } catch (err) {
+      console.warn('terminal: WebGL renderer unavailable, using the DOM renderer:', err?.message ?? err);
+    }
 
     term.attachCustomKeyEventHandler((e) => {
       // ctrl+c with selection: copy to clipboard instead of sending ^C
@@ -5084,18 +5092,29 @@ class LoopProjectScreen extends LitElement {
               </div>
             ` : ''}
             ${this._running ? html`
-              ${this._ports.length ? html`
+              ${this._ports.some(p => p.url || p.hostPort) ? html`
                 <a class="server-bar"
-                  href=${this._appUrl(this._ports[0])}
+                  href=${this._appUrl(this._ports.find(p => p.url || p.hostPort))}
                   target="_blank" rel="noopener noreferrer">
                   <div class="server-info">
                     <span class="server-dot"></span>
                     <span>dev server</span>
                     <span>·</span>
-                    <span class="server-link">${this._appUrl(this._ports[0]).replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
+                    <span class="server-link">${this._appUrl(this._ports.find(p => p.url || p.hostPort)).replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
                   </div>
                   <span class="server-bar-icon">${iconExternal}</span>
                 </a>
+              ` : this._ports.length ? html`
+                <!-- Published, but with no URL here: no host port and no URL template
+                     (LOOP_HOST_PORTS=0 without LOOP_APP_URL_TEMPLATE). -->
+                <div class="server-bar">
+                  <div class="server-info">
+                    <span class="server-dot"></span>
+                    <span>dev server</span>
+                    <span>·</span>
+                    <span>running</span>
+                  </div>
+                </div>
               ` : html`
                 <div class="server-bar server-bar-starting">
                   <div class="server-info">
