@@ -63,8 +63,11 @@ const basic = cred => `Basic ${Buffer.from(`${cred.username}:${cred.password}`).
 // fetch() against a registry, answering an auth challenge once.
 export async function registryFetch(host, path, { method = 'GET', headers = {}, cacheKey = '' } = {}) {
   const url = `${registryUrl(host)}${path}`;
-  // Keyed by what the token allows: GET and HEAD are both a pull.
-  const action = method === 'DELETE' ? 'delete' : ['GET', 'HEAD'].includes(method) ? 'pull' : 'push';
+  // Keyed by what the token allows: GET and HEAD are both a pull, except
+  // listing tags, which some registries scope apart (metadata_read).
+  const action = method === 'DELETE' ? 'delete'
+    : ['GET', 'HEAD'].includes(method) ? (/\/tags\/list(\?|$)/.test(path) ? 'list' : 'pull')
+    : 'push';
   const key = `${host} ${action} ${cacheKey}`;
   const cached = authCache.get(key);
   const auth = cached && cached.expires > Date.now() ? { authorization: cached.header } : {};

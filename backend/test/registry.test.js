@@ -20,7 +20,9 @@ function dockerConfig(auths) {
 }
 
 // A registry that wants a Bearer token (the token flow) or Basic auth.
-function fakeRegistry(scheme) {
+// With `tagsScope`, listing tags needs that action instead of pull (as some
+// registries scope it apart).
+function fakeRegistry(scheme, { tagsScope } = {}) {
   const seen = { tokenRequests: [], deleted: [] };
   const server = createServer((req, res) => {
     const host = req.headers.host;
@@ -33,7 +35,7 @@ function fakeRegistry(scheme) {
     }
     const m = /^\/v2\/(.+)\/(manifests|tags)\/(.+)$/.exec(url.pathname);
     const repo = m?.[1];
-    const action = req.method === 'DELETE' ? 'delete' : 'pull';
+    const action = req.method === 'DELETE' ? 'delete' : m?.[2] === 'tags' && tagsScope ? tagsScope : 'pull';
     const scope = `repository:${repo}:${action}`;
     const ok = scheme === 'bearer'
       ? req.headers.authorization === `Bearer T:${scope}`
@@ -87,11 +89,27 @@ test('the Bearer token flow: a token per repository and action, cached', async (
     assert.equal(await manifestDigest(`${host}/t1/loop/x/sandbox:abc`), 'sha256:abc');
     assert.equal(await manifestDigest(`${host}/t1/loop/x/sandbox:def`), 'sha256:abc');
     assert.deepEqual(await listTags(`${host}/t1/loop/x/sandbox`), ['a', 'b']);
-    assert.equal(seen.tokenRequests.length, 1, 'one token for the repository, reused');
+    // One for manifests (reused across tags), one for listing tags.
+    assert.equal(seen.tokenRequests.length, 2, 'a token per repository and action, reused');
     assert.equal(seen.tokenRequests[0].service, 'fake');
     assert.equal(await deleteImage(`${host}/t1/loop/x/sandbox:abc`), true);
     assert.deepEqual(seen.deleted, ['t1/loop/x/sandbox@sha256:abc']);
     assert.equal(seen.tokenRequests.at(-1).scope, 'repository:t1/loop/x/sandbox:delete');
+  } finally {
+    delete process.env.DOCKER_CONFIG;
+  }
+});
+
+test('a registry that scopes tag listing apart: one token each, both cached', async () => {
+  const { host, seen } = await fakeRegistry('bearer', { tagsScope: 'metadata_read' });
+  process.env.DOCKER_CONFIG = dockerConfig({ [host]: { username: 'tok', password: 'secret' } });
+  try {
+    for (let i = 0; i < 2; i++) {
+      assert.equal(await manifestDigest(`${host}/t2/loop/x/sandbox:abc`), 'sha256:abc');
+      assert.deepEqual(await listTags(`${host}/t2/loop/x/sandbox`), ['a', 'b']);
+    }
+    assert.deepEqual(seen.tokenRequests.map(r => r.scope),
+      ['repository:t2/loop/x/sandbox:pull', 'repository:t2/loop/x/sandbox:metadata_read']);
   } finally {
     delete process.env.DOCKER_CONFIG;
   }
