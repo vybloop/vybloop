@@ -348,7 +348,10 @@ export function followPodLogs(name, since, { onLine, onEnd }) {
       if (state.pending.trim()) onLine(state.pending);
       if (stopped) return;
       from = new Date().toISOString();
-      if (await stackRunning(id).catch(() => false)) {
+      // Restart while the pod still exists and runs (a container restarted,
+      // or the stream just dropped); otherwise the logs are over.
+      const phase = (await getOrNull('pod', name).catch(() => null))?.status?.phase;
+      if (phase === 'Running' || phase === 'Pending') {
         setTimeout(() => { if (!stopped) start(); }, 2000);
       } else {
         onEnd(signal ? `signal ${signal}` : `exit code ${code}`);
