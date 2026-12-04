@@ -86,6 +86,9 @@ export function sessionPod({ projectId, type, spec, image }) {
     workingDir: '/project',
     env,
     volumeMounts: mounts,
+    // Its own small allowance (it uses ~100 MB), so it isn't charged a
+    // namespace's default container limit on top of the sandbox's.
+    resources: { requests: { cpu: '10m', memory: '64Mi' }, limits: { memory: '512Mi' } },
   }] : [];
   const limits = {};
   if (caps.kvm) limits[KVM_RESOURCE] = 1;
