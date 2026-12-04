@@ -78,9 +78,9 @@ import {
   deleteSharedFile, clearSharedFiles, sharedImageMime,
 } from './shared-files.js';
 import { startCredentialBroker } from './git-credential-broker.js';
-import { getGithubStatus, createRepo, listRepoTargets, getCredentialForOwner } from './git-auth.js';
+import { getGithubStatus, createRepo, listRepos, listRepoTargets, getCredentialForOwner } from './git-auth.js';
 import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
-import { authSettings, createAuth } from './auth.js';
+import { authSettings, createAuth, sessionInfo } from './auth.js';
 import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
 import {
@@ -768,6 +768,19 @@ app.get('/api/github/status', async (req, res) => {
   }
 });
 
+// Repositories this Loop can clone in an account (?owner=; PAT mode: all
+// the token's, or that owner's): { repos: [{ name, fullName, owner, private,
+// description, pushedAt, cloneUrl, defaultBranch }] }, newest push first.
+app.get('/api/github/repos', async (req, res) => {
+  try {
+    const result = await listRepos(typeof req.query.owner === 'string' ? req.query.owner : '');
+    if (result.error) return res.status(400).json({ error: result.error });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/github/repos', async (req, res) => {
   const { name, private: isPrivate = false, owner } = req.body;
   if (!name) return res.status(400).json({ error: 'name is required' });
@@ -940,6 +953,12 @@ app.post('/api/projects/:id/sandbox/promote', async (req, res) => {
   } catch (err) {
     sendError(res, err);
   }
+});
+
+// Who is signed in (the login token's name and email; user is null without
+// a login check) and the account menu's links.
+app.get('/api/session', (req, res) => {
+  res.json(sessionInfo(req.user ?? null));
 });
 
 // GitHub auth status for the settings UI: GitHub App ("app") mode with its

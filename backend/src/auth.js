@@ -15,6 +15,8 @@
 //   LOOP_ALLOWED_ORIGINS      origins allowed to open WebSockets and send
 //                             state-changing requests (default: the request's
 //                             own host)
+//   LOOP_AUTH_SIGNOUT_URL     optional: where the UI's Sign out goes
+//   LOOP_AUTH_ACCOUNT_URL     optional: where the UI's account link goes
 //
 // Algorithms: RS256, ES256, EdDSA. The key's type must fit the token's
 // algorithm, so a token can't choose how its signature is checked.
@@ -172,5 +174,19 @@ export function createAuth(settings, { open = [], getKey } = {}) {
       });
     },
     checkUpgrade: req => check(req, { upgrade: true }),
+  };
+}
+
+// Who is signed in and where their account lives, for the UI's account menu:
+// the token's `name` and `email` claims when there's a login check (null
+// without one), and two optional links, LOOP_AUTH_SIGNOUT_URL and
+// LOOP_AUTH_ACCOUNT_URL (an http(s) URL or a path on this host).
+export function sessionInfo(claims, env = process.env) {
+  const text = v => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 200) : null);
+  const link = v => (typeof v === 'string' && (/^https?:\/\/[^\s]+$/i.test(v) || /^\/(?![/\\])\S*$/.test(v)) ? v : null);
+  return {
+    user: claims ? { name: text(claims.name), email: text(claims.email) } : null,
+    signOutUrl: link(env.LOOP_AUTH_SIGNOUT_URL),
+    accountUrl: link(env.LOOP_AUTH_ACCOUNT_URL),
   };
 }

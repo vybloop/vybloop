@@ -152,11 +152,13 @@ export async function getGithubStatus() {
   if (broker) {
     let installations = [];
     let url = installUrl;
+    let connectUrl = null;
     let error = null;
     try {
       const data = await broker.installations();
       installations = data.installations;
       url = data.installUrl || installUrl;
+      connectUrl = data.connectUrl || null;
     } catch (e) {
       error = e.message;
     }
@@ -164,6 +166,7 @@ export async function getGithubStatus() {
       mode: 'app',
       slug: APP_SLUG,
       installUrl: url,
+      connectUrl,
       installations,
       canCreateRepos: installations.some(i => i.canCreateRepos),
       error,
@@ -231,6 +234,61 @@ export async function listRepoTargets() {
     }
   } catch { /* fall through */ }
   return [{ login: null, type: 'User' }];
+}
+
+// --- Public: repositories (the new-project "existing repository" list) ----
+
+// The repositories this Loop can clone in `owner`'s account, most recently
+// pushed first. App/broker mode: that account's installation token, so
+// exactly what the installation covers (GET /installation/repositories).
+// PAT mode: what the token's user can see (/user/repos), narrowed to `owner`
+// if given. At most 1000. { repos } or { error } (for the user).
+export async function listRepos(owner, { fetchImpl = fetch } = {}) {
+  const appMode = !!(broker || appConfigured());
+  let token;
+  let url;
+  if (appMode) {
+    if (!owner) return { error: 'Choose an account.' };
+    const cred = await getCredentialForOwner(owner);
+    if (!cred || cred.username !== 'x-access-token') return { error: `This Loop can't use ${owner}'s repositories.` };
+    token = cred.password;
+    url = 'https://api.github.com/installation/repositories';
+  } else {
+    token = patValue();
+    if (!token) return { error: 'No GitHub credentials configured' };
+    url = 'https://api.github.com/user/repos?sort=pushed&affiliation=owner,collaborator,organization_member';
+  }
+  const raw = [];
+  for (let page = 1; page <= 10; page++) {
+    const resp = await fetchImpl(`${url}${url.includes('?') ? '&' : '?'}per_page=100&page=${page}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'loop-app' },
+    });
+    if (!resp.ok) return { error: `GitHub didn't list the repositories (${resp.status}).` };
+    const data = await resp.json();
+    const items = Array.isArray(data) ? data : (data.repositories || []);
+    raw.push(...items);
+    if (items.length < 100) break;
+  }
+  return { repos: shapeRepos(raw, appMode ? null : owner) };
+}
+
+// GitHub's repository objects as the UI uses them, newest push first,
+// only `owner`'s if given.
+export function shapeRepos(raw, owner = null) {
+  const lower = owner ? owner.toLowerCase() : null;
+  return raw
+    .filter(r => r && r.name && (!lower || r.owner?.login?.toLowerCase() === lower))
+    .map(r => ({
+      name: r.name,
+      fullName: r.full_name,
+      owner: r.owner?.login ?? '',
+      private: !!r.private,
+      description: r.description || '',
+      pushedAt: r.pushed_at || r.updated_at || null,
+      cloneUrl: r.clone_url,
+      defaultBranch: r.default_branch || 'main',
+    }))
+    .sort((a, b) => String(b.pushedAt ?? '').localeCompare(String(a.pushedAt ?? '')));
 }
 
 // --- Public: create a repository (used by the new-project flow) ------------

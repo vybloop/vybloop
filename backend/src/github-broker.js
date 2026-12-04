@@ -10,7 +10,9 @@
 //
 // The broker's API:
 //   GET  <url>/installations
-//        200 { installUrl, installations: [{ id, account, type, manageUrl, canCreateRepos }] }
+//        200 { installUrl, connectUrl?, installations: [{ id, account, type, manageUrl, canCreateRepos }] }
+//            connectUrl: where a user links (or re-links) their own GitHub
+//            account, for installations made elsewhere or lapsed access
 //   POST <url>/token   { "owner": "<account login>" }
 //        200 { token, expiresAt }   an installation token for that account
 //        404                        no installation for that account
@@ -41,7 +43,11 @@ export function createBroker({ url, tokenFile = '', fetch: doFetch = fetch, read
       const resp = await doFetch(`${url}/installations`, { headers: headers() });
       if (!resp.ok) throw new Error(`GitHub broker: installations (${resp.status})`);
       const data = await resp.json();
-      return { installUrl: data.installUrl || null, installations: Array.isArray(data.installations) ? data.installations : [] };
+      return {
+        installUrl: data.installUrl || null,
+        connectUrl: typeof data.connectUrl === 'string' && /^https?:\/\//i.test(data.connectUrl) ? data.connectUrl : null,
+        installations: Array.isArray(data.installations) ? data.installations : [],
+      };
     },
 
     // Create a repository under `owner` (an account the installations list

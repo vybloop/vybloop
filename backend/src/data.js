@@ -1043,9 +1043,11 @@ function applyGitAuthor(name, email) {
 // Apply saved identity on startup
 if (config.gitName || config.gitEmail) applyGitAuthor(config.gitName, config.gitEmail);
 
+// The settings, plus (read-only) whether published ports are bound on the
+// node: without that, a port range means nothing.
 export function getConfig() {
   const { githubPat: _, ...rest } = config;
-  return rest;
+  return { ...rest, hostPorts: process.env.LOOP_HOST_PORTS !== '0' };
 }
 
 // The effective IANA zone for the sandbox containers. An empty/unset value

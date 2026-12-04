@@ -22,7 +22,7 @@ test('installations and tokens come from the broker, with the token file as bear
   let secret = 'tok-1';
   const fetch = fakeFetch((url, opts) => {
     if (url === 'http://broker/gh/installations') {
-      return { status: 200, body: { installUrl: 'https://broker.example/install', installations: [{ id: 7, account: 'acme', type: 'Organization', canCreateRepos: true }] } };
+      return { status: 200, body: { installUrl: 'https://broker.example/install', connectUrl: 'https://broker.example/connect', installations: [{ id: 7, account: 'acme', type: 'Organization', canCreateRepos: true }] } };
     }
     if (url === 'http://broker/gh/token') {
       const { owner } = JSON.parse(opts.body);
@@ -36,6 +36,7 @@ test('installations and tokens come from the broker, with the token file as bear
 
   const inst = await b.installations();
   assert.equal(inst.installUrl, 'https://broker.example/install');
+  assert.equal(inst.connectUrl, 'https://broker.example/connect');
   assert.equal(inst.installations[0].account, 'acme');
   assert.equal(fetch.calls[0].headers.Authorization, 'Bearer tok-1');
 

@@ -2,7 +2,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, createHmac } from 'crypto';
 import express from 'express';
-import { authSettings, verifyJwt, keySource, originAllowed, createAuth } from '../src/auth.js';
+import { authSettings, verifyJwt, keySource, originAllowed, createAuth, sessionInfo } from '../src/auth.js';
 
 const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
 const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -108,4 +108,15 @@ test('middleware and upgrade check', async () => {
   await assert.rejects(auth.checkUpgrade(upgradeReq({ ...bearer, origin: 'https://evil.example' })), e => e.status === 403);
   await assert.rejects(auth.checkUpgrade(upgradeReq({})), e => e.status === 401);
   assert.equal(createAuth({ enabled: false }), null);
+});
+
+test('session info: name and email from the token, links only when safe', () => {
+  assert.deepEqual(sessionInfo(null, {}), { user: null, signOutUrl: null, accountUrl: null });
+  const s = sessionInfo({ sub: 'u1', name: ' Ada ', email: 'ada@example.com' },
+    { LOOP_AUTH_SIGNOUT_URL: '/_auth/logout', LOOP_AUTH_ACCOUNT_URL: 'https://example.com/account' });
+  assert.deepEqual(s, { user: { name: 'Ada', email: 'ada@example.com' }, signOutUrl: '/_auth/logout', accountUrl: 'https://example.com/account' });
+  assert.deepEqual(sessionInfo({ sub: 'u1', name: 7 }, {}).user, { name: null, email: null });
+  for (const bad of ['javascript:alert(1)', '//evil.example/x', '/\\evil', 'data:text/html,x', 'relative/path']) {
+    assert.equal(sessionInfo(null, { LOOP_AUTH_SIGNOUT_URL: bad }).signOutUrl, null, bad);
+  }
 });

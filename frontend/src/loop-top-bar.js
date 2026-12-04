@@ -3,71 +3,13 @@ import { iconMenu } from './icons.js';
 import './loop-volumes-dialog.js';
 import './loop-stack-dialog.js';
 import './loop-sandbox-dialog.js';
+import './loop-settings-dialog.js';
 
-const DEFAULT_TIMEZONE = 'America/Los_Angeles';
-
-// Full IANA list where the browser exposes it; otherwise a small common set so
-// the picker is still usable. The saved value is always included (below) so a
-// zone configured elsewhere never silently disappears from the dropdown.
-const FALLBACK_TIMEZONES = [
-  'America/Los_Angeles', 'America/Denver', 'America/Chicago', 'America/New_York',
-  'America/Sao_Paulo', 'Europe/London', 'Europe/Berlin', 'Europe/Moscow',
-  'Asia/Dubai', 'Asia/Kolkata', 'Asia/Shanghai', 'Asia/Tokyo',
-  'Australia/Sydney', 'Pacific/Auckland', 'UTC',
-];
-
-// Minutes east of UTC for `zone` right now (so the label reflects DST).
-function zoneOffsetMinutes(zone) {
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
-      .formatToParts(new Date());
-    const name = parts.find(p => p.type === 'timeZoneName')?.value ?? '';
-    const m = /^GMT([+-])(\d{1,2})(?::(\d{2}))?$/.exec(name);
-    if (!m) return 0; // plain "GMT" (UTC), or an unexpected format
-    const sign = m[1] === '-' ? -1 : 1;
-    return sign * (Number(m[2]) * 60 + Number(m[3] || 0));
-  } catch {
-    return 0;
-  }
-}
-
-function formatOffset(minutes) {
-  const sign = minutes < 0 ? '-' : '+';
-  const abs = Math.abs(minutes);
-  return `GMT${sign}${Math.floor(abs / 60)}:${String(abs % 60).padStart(2, '0')}`;
-}
-
-// "Europe/Rome" -> "Rome"; "America/Indiana/Knox" -> "Knox, Indiana".
-function zoneCity(zone) {
-  const segments = zone.split('/').map(s => s.replace(/_/g, ' '));
-  if (segments.length === 1) return segments[0];
-  return segments.slice(1).reverse().join(', ');
-}
-
-let cachedOptions = null;
-
-// [{ zone, label }] sorted west-to-east, e.g. "(GMT+1:00) Rome".
-function timezoneOptions(current) {
-  if (!cachedOptions) {
-    let zones;
-    try {
-      zones = Intl.supportedValuesOf('timeZone');
-    } catch {
-      zones = FALLBACK_TIMEZONES;
-    }
-    cachedOptions = zones
-      .map(zone => ({ zone, offset: zoneOffsetMinutes(zone) }))
-      .sort((a, b) => a.offset - b.offset || zoneCity(a.zone).localeCompare(zoneCity(b.zone)))
-      .map(({ zone, offset }) => ({ zone, label: `(${formatOffset(offset)}) ${zoneCity(zone)}` }));
-  }
-  // A zone configured elsewhere must never silently disappear from the picker.
-  if (current && !cachedOptions.some(o => o.zone === current)) {
-    const offset = zoneOffsetMinutes(current);
-    return [{ zone: current, label: `(${formatOffset(offset)}) ${zoneCity(current)}` }, ...cachedOptions];
-  }
-  return cachedOptions;
-}
-
+// The account menu (avatar): who is signed in (GET /api/session: the login
+// token's name and email; with no login check, the Git identity), GitHub
+// (accounts, connect / install links), Settings… (loop-settings-dialog), the
+// account page and Sign out when Loop is configured with them. The ☰ menu
+// holds the workspace's actions (agent CLI, sandboxes, tools).
 class LoopTopBar extends LitElement {
   static properties = {
     // The project (or workstream) the page is showing, when there is one. Its
@@ -78,6 +20,9 @@ class LoopTopBar extends LitElement {
     _pendingCli: { state: true },
     _config: { state: true },
     _github: { state: true },
+    _session: { state: true },
+    _settingsOpen: { state: true },
+    _settingsSection: { state: true },
     _menuOpen: { state: true },
     _sandboxBusy: { state: true },
     _volumesOpen: { state: true },
@@ -225,56 +170,6 @@ class LoopTopBar extends LitElement {
       box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
       z-index: 100;
     }
-    .popup-title {
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.07em;
-      color: var(--fg-3);
-      margin-bottom: 12px;
-    }
-    .config-row {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .config-row + .config-row {
-      margin-top: 12px;
-    }
-    .config-label {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--fg-1);
-    }
-    .config-input {
-      width: 100%;
-      background: var(--bg-2);
-      border: 1px solid var(--line-soft);
-      border-radius: var(--radius-sm);
-      color: var(--fg-0);
-      font-family: var(--font-sans);
-      font-size: 12px;
-      padding: 5px 8px;
-      outline: none;
-      box-sizing: border-box;
-      transition: border-color 0.12s;
-    }
-    select.config-input {
-      cursor: pointer;
-      appearance: none;
-      padding-right: 22px;
-      background-image: linear-gradient(45deg, transparent 50%, var(--fg-3) 50%),
-                        linear-gradient(135deg, var(--fg-3) 50%, transparent 50%);
-      background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
-      background-size: 5px 5px, 5px 5px;
-      background-repeat: no-repeat;
-    }
-    .config-input:focus { border-color: var(--accent); }
-    .config-input::placeholder { color: var(--fg-3); }
-    .config-input:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
     .config-hint {
       font-size: 11px;
       color: var(--fg-3);
@@ -313,38 +208,47 @@ class LoopTopBar extends LitElement {
       background: var(--bg-3);
       color: var(--fg-0);
     }
-    .gh-account {
+    .account-head {
+      padding: 6px 10px 10px;
+      min-width: 0;
+    }
+    .account-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg-0);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .account-email {
+      font-size: 12px;
+      color: var(--fg-2);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    a.menu-item { text-decoration: none; box-sizing: border-box; }
+    .gh-status {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--fg-1);
-      padding: 4px 0;
+      gap: 12px;
     }
-    .gh-account + .gh-account { border-top: 1px solid var(--line-soft); }
-    .gh-link {
-      display: inline-block;
-      font-size: 12px;
-      color: var(--accent);
-      text-decoration: none;
+    .gh-status-value {
+      color: var(--fg-2);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    .gh-link:hover { text-decoration: underline; }
-    .gh-link.button {
-      margin-top: 4px;
-      padding: 5px 10px;
-      border: 1px solid var(--line-soft);
-      border-radius: var(--radius-sm);
-      color: var(--fg-0);
-      text-align: center;
-    }
-    .gh-link.button:hover { background: var(--bg-3); text-decoration: none; }
+    .gh-status-value.off { color: var(--accent); }
   `;
 
   constructor() {
     super();
     this._configOpen = false;
-    this._config = { terminalMode: 'direct', agentCli: 'claude', gitName: '', gitEmail: '', portRange: '22000-23000', timezone: DEFAULT_TIMEZONE };
+    this._config = { terminalMode: 'direct', agentCli: 'claude', gitName: '', gitEmail: '', portRange: '22000-23000', timezone: '', hostPorts: true };
+    this._session = { user: null, signOutUrl: null, accountUrl: null };
+    this._settingsOpen = false;
     this._github = { mode: 'none', installations: [], pat: { configured: false, fromEnv: false } };
     this._menuOpen = false;
     this._sandboxBusy = '';
@@ -375,12 +279,14 @@ class LoopTopBar extends LitElement {
 
   async _loadConfig() {
     try {
-      const [configRes, githubRes] = await Promise.all([
+      const [configRes, githubRes, sessionRes] = await Promise.all([
         fetch('/api/config'),
         fetch('/api/config/github'),
+        fetch('/api/session'),
       ]);
       if (configRes.ok) this._config = await configRes.json();
       if (githubRes.ok) this._github = await githubRes.json();
+      if (sessionRes.ok) this._session = await sessionRes.json();
     } catch {}
   }
 
@@ -393,10 +299,6 @@ class LoopTopBar extends LitElement {
       });
       if (res.ok) this._config = await res.json();
     } catch {}
-  }
-
-  async _setTerminalMode(mode) {
-    return this._patchConfig({ terminalMode: mode });
   }
 
   // Which CLI the agent terminal runs — for this project when the page has one,
@@ -433,45 +335,18 @@ class LoopTopBar extends LitElement {
     }
   }
 
-  _onNameBlur(e) {
-    const val = e.target.value.trim();
-    if (val !== this._config.gitName) this._patchConfig({ gitName: val });
-  }
-
-  _onEmailBlur(e) {
-    const val = e.target.value.trim();
-    if (val !== this._config.gitEmail) this._patchConfig({ gitEmail: val });
-  }
-
-  _onTimezoneChange(e) {
-    const val = e.target.value;
-    if (val !== this._config.timezone) this._patchConfig({ timezone: val });
-  }
-
-  _onPortRangeBlur(e) {
-    const val = e.target.value.trim();
-    if (val !== this._config.portRange) this._patchConfig({ portRange: val });
-  }
-
-  async _onPatBlur(e) {
-    const val = e.target.value;
-    if (!val) return;
-    try {
-      const res = await fetch('/api/config/github/pat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pat: val }),
-      });
-      if (res.ok) {
-        this._github = await res.json();
-        e.target.value = '';
-      }
-    } catch {}
-  }
-
   _togglePopup(e) {
     e.stopPropagation();
     this._configOpen = !this._configOpen;
+    // GitHub may have been connected in another tab since.
+    if (this._configOpen) this._refreshGithub();
+  }
+
+  async _refreshGithub() {
+    try {
+      const res = await fetch('/api/config/github');
+      if (res.ok) this._github = await res.json();
+    } catch {}
   }
 
   _toggleMenu(e) {
@@ -506,45 +381,47 @@ class LoopTopBar extends LitElement {
     }
   }
 
+  // Who the menu says is signed in: the login token's name and email, or
+  // without a login check the Git identity.
+  get _who() {
+    const u = this._session.user;
+    if (u && (u.name || u.email)) return { name: u.name || u.email, email: u.name ? u.email : null };
+    const name = (this._config.gitName || '').trim();
+    const email = (this._config.gitEmail || '').trim();
+    return name || email ? { name: name || email, email: name ? email : null } : null;
+  }
+
+  get _initial() {
+    const w = this._who;
+    return w ? w.name.trim()[0].toUpperCase() : '?';
+  }
+
+  // Settings, from elsewhere on the page (e.g. the new-project screen's
+  // "Connect GitHub"), at a section.
+  openSettings(section = null) {
+    this._openSettings(section);
+  }
+
+  // `section`: scroll the dialog to it (e.g. 'github').
+  _openSettings(section = null) {
+    this._configOpen = false;
+    this._settingsSection = typeof section === 'string' ? section : null;
+    this._settingsOpen = true;
+  }
+
+  // One line: which GitHub accounts this Loop can use, or that it can't
+  // yet. Opens Settings at its GitHub section, where they're managed.
   _renderGithub() {
     const gh = this._github;
-    if (gh.mode === 'app') {
-      return html`
-        <div class="config-row">
-          <div class="config-label">GitHub App — ${gh.slug}</div>
-          ${gh.error ? html`<div class="config-hint">Could not reach GitHub: ${gh.error}</div>` : ''}
-          ${gh.installations?.length ? gh.installations.map(inst => html`
-            <div class="gh-account">
-              <span>${inst.account}</span>
-              <a class="gh-link" href=${inst.manageUrl} target="_blank" rel="noopener">Manage repos</a>
-            </div>
-          `) : html`<div class="config-hint">Not installed on any account yet.</div>`}
-          <a class="gh-link button" href=${gh.installUrl} target="_blank" rel="noopener">
-            ${gh.installations?.length ? 'Add / configure repositories' : 'Install on GitHub'}
-          </a>
-        </div>
-      `;
-    }
-    // PAT / none mode
-    const fromEnv = gh.pat?.fromEnv;
-    const configured = gh.pat?.configured;
+    const accounts = gh.mode === 'app' ? (gh.installations || []).map(i => i.account).filter(Boolean) : [];
+    const status = gh.mode === 'app'
+      ? (accounts.length ? `@${accounts[0]}${accounts.length > 1 ? ` +${accounts.length - 1}` : ''}` : 'Not connected')
+      : (gh.pat?.configured ? 'Token' : 'Not connected');
     return html`
-      <div class="config-row">
-        <div class="config-label">GitHub PAT</div>
-        <input
-          class="config-input"
-          type="password"
-          ?disabled=${fromEnv}
-          placeholder=${fromEnv ? 'Set via environment variable' : configured ? 'Set — enter new value to replace' : 'ghp_…'}
-          @blur=${this._onPatBlur}
-          @keydown=${e => e.key === 'Enter' && e.target.blur()}
-        />
-        ${fromEnv ? html`
-          <div class="config-hint">Token is provided by the <code>GITHUB_TOKEN</code> environment variable.</div>
-        ` : html`
-          <div class="config-hint">Configure a GitHub App (<code>GITHUB_APP_ID</code> + private key) to grant repo access by installing the app instead.</div>
-        `}
-      </div>
+      <button class="menu-item gh-status" @click=${() => this._openSettings('github')}>
+        <span>GitHub</span>
+        <span class="gh-status-value ${status === 'Not connected' ? 'off' : ''}">${status}</span>
+      </button>
     `;
   }
 
@@ -618,81 +495,41 @@ class LoopTopBar extends LitElement {
             ` : ''}
           </div>
           <div class="avatar-wrap">
-            <div class="avatar" @click=${this._togglePopup}>
-              ${this._config.gitName ? this._config.gitName.trim()[0].toUpperCase() : '?'}
+            <div class="avatar" title="Account" @click=${this._togglePopup}>
+              ${this._initial}
             </div>
             ${this._configOpen ? html`
-              <div class="config-popup">
-                <div class="popup-title">Settings</div>
-                <div class="config-row">
-                  <div class="config-label">Name</div>
-                  <input
-                    class="config-input"
-                    type="text"
-                    placeholder="Your name"
-                    .value=${this._config.gitName || ''}
-                    @blur=${this._onNameBlur}
-                    @keydown=${e => e.key === 'Enter' && e.target.blur()}
-                  />
-                </div>
-                <div class="config-row">
-                  <div class="config-label">Email</div>
-                  <input
-                    class="config-input"
-                    type="email"
-                    placeholder="you@example.com"
-                    .value=${this._config.gitEmail || ''}
-                    @blur=${this._onEmailBlur}
-                    @keydown=${e => e.key === 'Enter' && e.target.blur()}
-                  />
-                </div>
-                <hr class="config-divider" />
-                <div class="config-row">
-                  <div class="config-label">Terminal mode</div>
-                  <div class="segmented">
-                    <button
-                      class="seg-btn ${this._config.terminalMode === 'tmux' ? 'active' : ''}"
-                      @click=${() => this._setTerminalMode('tmux')}
-                    >tmux</button>
-                    <button
-                      class="seg-btn ${this._config.terminalMode === 'direct' ? 'active' : ''}"
-                      @click=${() => this._setTerminalMode('direct')}
-                    >direct</button>
+              <div class="config-popup menu-popup account-popup">
+                ${this._who ? html`
+                  <div class="account-head">
+                    <div class="account-name">${this._who.name}</div>
+                    ${this._who.email ? html`<div class="account-email">${this._who.email}</div>` : ''}
                   </div>
-                </div>
-                <hr class="config-divider" />
-                <div class="config-row">
-                  <div class="config-label">Timezone</div>
-                  <select
-                    class="config-input"
-                    .value=${this._config.timezone || DEFAULT_TIMEZONE}
-                    @change=${this._onTimezoneChange}
-                  >
-                    ${timezoneOptions(this._config.timezone).map(tz => html`
-                      <option value=${tz.zone} ?selected=${tz.zone === (this._config.timezone || DEFAULT_TIMEZONE)}>${tz.label}</option>
-                    `)}
-                  </select>
-                  <div class="config-hint">Used by agents in the sandbox. Applies to new sessions.</div>
-                </div>
-                <hr class="config-divider" />
-                <div class="config-row">
-                  <div class="config-label">Port range</div>
-                  <input
-                    class="config-input"
-                    type="text"
-                    placeholder="22000-23000"
-                    .value=${this._config.portRange || ''}
-                    @blur=${this._onPortRangeBlur}
-                    @keydown=${e => e.key === 'Enter' && e.target.blur()}
-                  />
-                </div>
-                <hr class="config-divider" />
+                  <hr class="config-divider menu-divider" />
+                ` : ''}
                 ${this._renderGithub()}
+                <button class="menu-item" @click=${() => this._openSettings()}>Settings…</button>
+                ${this._session.accountUrl ? html`
+                  <a class="menu-item" href=${this._session.accountUrl}>Account</a>
+                ` : ''}
+                ${this._session.signOutUrl ? html`
+                  <a class="menu-item" href=${this._session.signOutUrl}>Sign out</a>
+                ` : ''}
               </div>
             ` : ''}
           </div>
         </div>
       </div>
+      ${this._settingsOpen ? html`
+        <loop-settings-dialog
+          .config=${this._config}
+          .github=${this._github}
+          .section=${this._settingsSection}
+          @config-changed=${(e) => { this._config = e.detail; }}
+          @github-changed=${(e) => { this._github = e.detail; }}
+          @close=${() => { this._settingsOpen = false; }}
+        ></loop-settings-dialog>
+      ` : ''}
       ${this._sandboxToolsOpen ? html`
         <loop-sandbox-dialog
           .projectId=${this.project?.id ?? null}
