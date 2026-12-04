@@ -191,11 +191,25 @@ if [ -z "$phase" ]; then
 fi
 if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=2s >/dev/null 2>&1; then
   info 'Starting sandbox...'
-  if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=600s >/dev/null; then
-    kubectl get pod "$pod" -o 'jsonpath={range .status.containerStatuses[*]}{.state.waiting.reason}: {.state.waiting.message}{"\\n"}{end}'
-    kubectl get events --field-selector "involvedObject.name=$pod" --sort-by=.lastTimestamp 2>/dev/null | tail -5
-    exit 1
-  fi
+  # In slices, showing the pod's newest warning as it changes (can't be
+  # scheduled, can't create the sandbox, can't pull the image), so a pod that
+  # won't start says why at once rather than after the timeout.
+  waited=0 last=
+  until kubectl wait --for=condition=Ready "pod/$pod" --timeout=15s >/dev/null 2>&1; do
+    kubectl get pod "$pod" >/dev/null 2>&1 || { echo 'The sandbox pod is gone.'; exit 1; }
+    w=$(kubectl get events --field-selector "involvedObject.name=$pod,type=Warning" --sort-by=.lastTimestamp \\
+          -o 'jsonpath={.items[-1:].reason}: {.items[-1:].message}' 2>/dev/null | cut -c1-500)
+    if [ -n "$w" ] && [ "$w" != ": " ] && [ "$w" != "$last" ]; then
+      printf '\\033[33m%s\\033[0m\\n' "$w"
+      last=$w
+    fi
+    waited=$((waited + 15))
+    if [ "$waited" -ge 600 ]; then
+      kubectl get pod "$pod" -o 'jsonpath={range .status.containerStatuses[*]}{.state.waiting.reason}: {.state.waiting.message}{"\\n"}{end}'
+      kubectl get events --field-selector "involvedObject.name=$pod" --sort-by=.lastTimestamp 2>/dev/null | tail -5
+      exit 1
+    fi
+  done
 fi
 exec kubectl -n "$ns" attach -q -it "$pod" -c main
 `;
