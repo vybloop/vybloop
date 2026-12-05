@@ -14,8 +14,10 @@
 //           release: the project id it's attached to, or null
 //           problem: a sentence for the user, or null
 //           manageUrl: where domains are added and their DNS set up
-//           A wildcard, `*.example.com` (release null), serves every
-//           project's release at <project id>.example.com.
+//           under: for a hostname under a wildcard, the wildcard
+//           A wildcard, `*.example.com` (release null), serves nothing by
+//           itself: any name under it can be attached to a release with
+//           PUT <url>/<name>, which creates it (and detaching removes it).
 //   PUT <url>/<name>   { "release": "<project id>" | null }
 //       200 the domain, as listed
 //       4xx { error }   the message is for the user
@@ -38,6 +40,7 @@ const clean = d => ({
   status: STATUSES.has(d.status) ? d.status : 'pending',
   release: typeof d.release === 'string' && d.release ? d.release : null,
   problem: typeof d.problem === 'string' && d.problem ? d.problem : null,
+  under: typeof d.under === 'string' && d.under.startsWith('*.') ? d.under : null,
 });
 
 export function createDomains({ url, tokenFile = '', fetch: doFetch = fetch, readFile = p => readFileSync(p, 'utf8'), now = Date.now }) {
@@ -88,18 +91,10 @@ export function createDomains({ url, tokenFile = '', fetch: doFetch = fetch, rea
   };
 }
 
-// A project's domains: those attached to its release, then its names under
-// wildcards (`wildcard` says which), routed ones first. A name of its own
-// that another release has wins over the wildcard's.
+// A project's domains: those attached to its release, routed ones first.
 export function projectDomains(domains, id) {
-  const own = domains.filter(d => d.release === id && !d.name.startsWith('*.'));
-  const taken = new Set(domains.map(d => d.name));
-  const label = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(id);
-  const wild = !label ? [] : domains.filter(d => d.name.startsWith('*.'))
-    .map(d => ({ name: `${id}.${d.name.slice(2)}`, status: d.status, release: id, problem: d.problem, wildcard: d.name }))
-    .filter(d => !taken.has(d.name));
-  const routed = d => Number(ROUTED.has(d.status));
-  return [...own, ...wild].sort((a, b) => routed(b) - routed(a) || Number(!!a.wildcard) - Number(!!b.wildcard) || a.name.localeCompare(b.name));
+  return domains.filter(d => d.release === id)
+    .sort((a, b) => Number(ROUTED.has(b.status)) - Number(ROUTED.has(a.status)) || a.name.localeCompare(b.name));
 }
 
 // The release's ports with its first routed domain as the first port's URL.

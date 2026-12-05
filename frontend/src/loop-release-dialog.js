@@ -23,6 +23,7 @@ class LoopReleaseDialog extends LitElement {
     _accessSaved: { state: true },
     _domains: { state: true },
     _domainBusy: { state: true },
+    _subdomain: { state: true },
   };
 
   static styles = css`
@@ -99,6 +100,10 @@ class LoopReleaseDialog extends LitElement {
     .tag.pending, .tag.failing { background: oklch(0.85 0.18 90 / 0.15); color: oklch(0.85 0.18 90); }
     .tag.suspended { background: oklch(0.72 0.18 25 / 0.15); color: var(--del); }
     .tag.active { background: oklch(0.72 0.17 150 / 0.18); color: var(--add); }
+    input.sub {
+      height: 30px; width: 160px; padding: 0 8px; border-radius: var(--radius-sm); border: 1px solid var(--line);
+      background: var(--bg-0); color: var(--fg-0); font-family: var(--font-mono, monospace); font-size: 12.5px; text-align: right;
+    }
     select {
       height: 30px; padding: 0 8px; border-radius: var(--radius-sm); border: 1px solid var(--line);
       background: var(--bg-2); color: var(--fg-0); font: inherit; font-size: 12.5px;
@@ -119,6 +124,7 @@ class LoopReleaseDialog extends LitElement {
     this._accessSaved = {};
     this._domains = null;
     this._domainBusy = false;
+    this._subdomain = {};
   }
 
   connectedCallback() {
@@ -308,6 +314,18 @@ class LoopReleaseDialog extends LitElement {
     `;
   }
 
+  // Attach a name typed under a wildcard (`*.example.com`): asks first if
+  // another release has it.
+  _attachUnder(wildcard) {
+    const label = (this._subdomain[wildcard] ?? this.project.id).trim().toLowerCase();
+    if (!label) return;
+    const name = `${label}.${wildcard.slice(2)}`;
+    const other = this._domains.domains.find(x => x.name === name && x.release && x.release !== this.project.id);
+    if (other && !confirm(`${name} serves ${other.release} now. Move it to this release?`)) return;
+    this._subdomain = { ...this._subdomain, [wildcard]: undefined };
+    return this._attach(name, this.project.id);
+  }
+
   _renderDomains() {
     const d = this._domains;
     if (!d?.enabled) return '';
@@ -316,18 +334,14 @@ class LoopReleaseDialog extends LitElement {
     if (d.error) return html`
       <div class="section">Custom domains</div>
       <div class="err">${d.error}</div>`;
-    // Its own domains, then its name under each wildcard (as the backend's
-    // projectDomains in app-domains.js).
-    const taken = new Set(d.domains.map(x => x.name));
-    const mine = [
-      ...d.domains.filter(x => x.release === id && !x.name.startsWith('*.')),
-      ...d.domains.filter(x => x.name.startsWith('*.'))
-        .map(x => ({ ...x, name: `${id}.${x.name.slice(2)}`, release: id, wildcard: x.name }))
-        .filter(x => !taken.has(x.name)),
-    ];
+    const wildcards = d.domains.filter(x => x.name.startsWith('*.'));
+    const mine = d.domains.filter(x => x.release === id);
+    // Domains to pick: not wildcards (a name is typed under those), and
+    // not already this release's; another release's moves here.
     const others = d.domains.filter(x => x.release !== id && !x.name.startsWith('*.'))
       .sort((a, b) => Number(!!a.release) - Number(!!b.release) || a.name.localeCompare(b.name));
     const routed = s => s === 'active' || s === 'failing';
+    const domainCount = d.domains.filter(x => !x.under).length;
     return html`
       <div class="section">Custom domains</div>
       ${mine.map(x => html`
@@ -336,13 +350,22 @@ class LoopReleaseDialog extends LitElement {
             ? html`<a class="url name" href=${`https://${x.name}`} target="_blank" rel="noopener noreferrer">${x.name} ${iconExternal}</a>`
             : html`<span class="name">${x.name}</span>`}
           <span class="tag ${x.status}">${x.status}</span>
-          ${x.wildcard ? html`<span class="muted">from ${x.wildcard}</span>` : ''}
           <span style="flex:1"></span>
-          ${x.wildcard ? '' : html`<button class="btn" ?disabled=${this._domainBusy} @click=${() => this._attach(x.name, null)}>Remove</button>`}
+          <button class="btn" ?disabled=${this._domainBusy} @click=${() => this._attach(x.name, null)}>Remove</button>
           ${x.problem ? html`<div class="problem">${x.problem}</div>` : ''}
         </div>`)}
       ${!d.domains.length ? html`<div class="muted">No custom domains yet. Add one on your account page, then pick it here.</div>`
         : !mine.length ? html`<div class="muted">This release isn't on a custom domain.</div>` : ''}
+      ${wildcards.map(w => html`
+        <div class="row">
+          <input class="sub" spellcheck="false" autocapitalize="none" aria-label=${`Name under ${w.name}`}
+            .value=${this._subdomain[w.name] ?? id}
+            @input=${(e) => { this._subdomain = { ...this._subdomain, [w.name]: e.target.value }; }}
+            @keydown=${(e) => { if (e.key === 'Enter') this._attachUnder(w.name); }} />
+          <span class="name">.${w.name.slice(2)}</span>
+          <button class="btn" ?disabled=${this._domainBusy} @click=${() => this._attachUnder(w.name)}>Use</button>
+          ${!routed(w.status) ? html`<span class="tag ${w.status}">${w.status}</span>` : ''}
+        </div>`)}
       <div class="row">
         ${others.length ? html`
           <select ?disabled=${this._domainBusy} @change=${(e) => { const v = e.target.value; e.target.value = ''; if (v) this._attach(v, id); }}>
@@ -350,7 +373,7 @@ class LoopReleaseDialog extends LitElement {
             ${others.map(x => html`<option value=${x.name}>${x.name} (${x.status}${x.release ? `, on ${x.release}` : ''})</option>`)}
           </select>` : ''}
         ${manage}
-        ${d.limit != null ? html`<span class="muted">${d.domains.length} of ${d.limit} domains</span>` : ''}
+        ${d.limit != null ? html`<span class="muted">${domainCount} of ${d.limit} domains</span>` : ''}
       </div>
     `;
   }

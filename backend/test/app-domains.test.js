@@ -16,7 +16,7 @@ function fakeFetch(routes) {
 const LIST = {
   manageUrl: 'https://example.com/account#domains', limit: 3,
   domains: [
-    { name: 'b.example.com', status: 'active', release: 'shop', problem: null },
+    { name: 'b.example.com', status: 'active', release: 'shop', problem: null, under: '*.example.com' },
     { name: 'a.example.com', status: 'pending', release: 'shop', problem: 'The TXT record isn\'t there yet.' },
     { name: 'other.example', status: 'weird', release: '', problem: '' },
   ],
@@ -34,7 +34,8 @@ test('lists with the token file as bearer, cached for 30 s; a project\'s domains
   const list = await d.list();
   assert.equal(list.manageUrl, LIST.manageUrl);
   assert.equal(list.limit, 3);
-  assert.deepEqual(list.domains[2], { name: 'other.example', status: 'pending', release: null, problem: null }, 'cleaned');
+  assert.deepEqual(list.domains[2], { name: 'other.example', status: 'pending', release: null, problem: null, under: null }, 'cleaned');
+  assert.equal(list.domains[0].under, '*.example.com');
   assert.equal(fetch.calls[0].headers.Authorization, 'Bearer tok-1');
   assert.deepEqual((await d.forProject('shop')).map(x => x.name), ['b.example.com', 'a.example.com']);
   assert.equal(fetch.calls.length, 1, 'cached');
@@ -56,7 +57,7 @@ test('attach PUTs the release, drops the cache, and passes errors on for the use
   });
   const d = createDomains({ url: 'http://svc/domains/', fetch });
   await d.list();
-  assert.deepEqual(await d.attach('a.example.com', 'blog'), { name: 'a.example.com', status: 'active', release: 'blog', problem: null });
+  assert.deepEqual(await d.attach('a.example.com', 'blog'), { name: 'a.example.com', status: 'active', release: 'blog', problem: null, under: null });
   assert.equal(fetch.calls[1].url, 'http://svc/domains/a.example.com');
   assert.deepEqual(JSON.parse(fetch.calls[1].body), { release: 'blog' });
   assert.deepEqual(await d.attach('a.example.com', 'nope'), { error: 'That project has no release.' });
@@ -73,16 +74,14 @@ test('the release\'s first port gets its first routed domain', () => {
   assert.deepEqual(withDomains([], [{ name: 'b.example.com', status: 'active' }]), []);
 });
 
-test('a wildcard gives every project a name under it; names of their own come first', async () => {
+test('a wildcard maps nothing by itself; names under it are attached like any domain', async () => {
   const { projectDomains } = await import('../src/app-domains.js');
   const list = [
     { name: '*.example.com', status: 'active', release: null, problem: null },
-    { name: 'example.com', status: 'active', release: 'shop', problem: null },
-    { name: 'blog.example.com', status: 'pending', release: 'other', problem: 'x' },
+    { name: 'example.com', status: 'pending', release: 'shop', problem: null },
+    { name: 'dives.example.com', status: 'active', release: 'shop', problem: null, under: '*.example.com' },
   ];
-  assert.deepEqual(projectDomains(list, 'shop').map(d => [d.name, d.wildcard ?? null]),
-    [['example.com', null], ['shop.example.com', '*.example.com']]);
-  assert.deepEqual(projectDomains(list, 'blog').map(d => d.name), [], 'blog.example.com is taken by another release');
-  assert.deepEqual(projectDomains(list, 'x_y'), [], 'not a label');
-  assert.equal(withDomains([{ containerPort: 80 }], projectDomains(list, 'docs'))[0].url, 'https://docs.example.com');
+  assert.deepEqual(projectDomains(list, 'shop').map(d => d.name), ['dives.example.com', 'example.com']);
+  assert.deepEqual(projectDomains(list, 'docs'), []);
+  assert.equal(withDomains([{ containerPort: 80 }], projectDomains(list, 'shop'))[0].url, 'https://dives.example.com');
 });
