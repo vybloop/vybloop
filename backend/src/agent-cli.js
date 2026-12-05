@@ -31,12 +31,19 @@ const KVM_INSTRUCTION = '/dev/kvm is available, so VMs can use KVM acceleration 
 // sees all of them; compose services ask with Docker's standard syntax.
 const GPU_INSTRUCTION = 'NVIDIA GPUs are available here (`nvidia-smi`; CUDA apps run as usual), shared with the other sandboxes. A compose service gets them with the standard `deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: all, capabilities: [gpu] }] } } }` (`count: N` or `device_ids` for fewer); other `deploy` keys (replicas, placement…) are not supported.';
 
+// The deployment's own additions (LOOP_AGENT_INSTRUCTIONS): one instruction
+// per non-empty line, after Loop's, e.g. how apps are served there.
+export function extraInstructions(env = process.env) {
+  return String(env.LOOP_AGENT_INSTRUCTIONS ?? '').split('\n').map(s => s.trim()).filter(Boolean);
+}
+
 // The instructions for a sandbox with these runtime capabilities ({ kvm, gpu }).
-export function agentInstructions(caps = {}) {
+export function agentInstructions(caps = {}, env = process.env) {
   return [
     ...AGENT_INSTRUCTIONS,
     ...(caps.kvm ? [KVM_INSTRUCTION] : []),
     ...(caps.gpu ? [GPU_INSTRUCTION] : []),
+    ...extraInstructions(env),
   ];
 }
 
