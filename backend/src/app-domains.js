@@ -86,6 +86,19 @@ export function createDomains({ url, tokenFile = '', fetch: doFetch = fetch, rea
       return clean(data);
     },
 
+    // Detach every domain from a project's release (the project is being
+    // deleted). The names detached; a refusal is logged and skipped.
+    async detachProject(id) {
+      const { domains } = await this.list({ fresh: true });
+      const done = [];
+      for (const d of domains.filter(x => x.release === id)) {
+        const r = await this.attach(d.name, null);
+        if (r.error) console.error(`[domains] detaching ${d.name} from ${id}: ${r.error}`);
+        else done.push(d.name);
+      }
+      return done;
+    },
+
     // A project's domains, routed ones first.
     async forProject(id) {
       return projectDomains((await this.list()).domains, id);

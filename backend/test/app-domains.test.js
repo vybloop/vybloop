@@ -108,3 +108,22 @@ test('what a typed hostname would be, from the list', async () => {
   assert.deepEqual(k('x.plain.example.org'), ['deep', 'plain.example.org']);
   assert.deepEqual(k('shop.example.net'), ['foreign', 'example.net']);
 });
+
+test('deleting a project detaches its domains, and only its', async () => {
+  const state = [
+    { name: 'a.example.com', status: 'active', release: 'shop', problem: null },
+    { name: 'b.example.com', status: 'pending', release: 'shop', problem: null, under: '*.example.com' },
+    { name: 'c.example.com', status: 'active', release: 'blog', problem: null },
+  ];
+  const fetch = fakeFetch((url, opts) => {
+    if (opts.method !== 'PUT') return { status: 200, body: { domains: state } };
+    const name = decodeURIComponent(url.split('/').pop());
+    const d = state.find(x => x.name === name);
+    d.release = JSON.parse(opts.body).release;
+    return { status: 200, body: d };
+  });
+  const d = createDomains({ url: 'http://svc/domains', fetch });
+  assert.deepEqual(await d.detachProject('shop'), ['a.example.com', 'b.example.com']);
+  assert.deepEqual(state.map(x => x.release), [null, null, 'blog']);
+  assert.deepEqual(await d.detachProject('none'), []);
+});

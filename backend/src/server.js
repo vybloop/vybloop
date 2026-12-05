@@ -140,6 +140,10 @@ async function teardownProject(id, isRunning) {
     await runtime.stackDown(id, `/data/${id}/git`).catch(() => {});
   }
   await runtime.releaseDown(id).catch(() => {});
+  // Its custom domains would point at a release that no longer exists.
+  if (appDomains) {
+    await appDomains.detachProject(id).catch(err => console.error(`[domains] detaching ${id}'s domains:`, err.message));
+  }
 }
 
 const __filename = fileURLToPath(import.meta.url);
