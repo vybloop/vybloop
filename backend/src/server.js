@@ -352,7 +352,7 @@ app.post('/api/projects/:id/run', async (req, res) => {
         if (err.cancelled) return; // stopped by the user; the stop path owns status
         console.error(`[compose] up failed for ${id}:`, err.message);
         setProjectStatus(id, 'error');
-        broadcastStatus(id, 'error', 'Build failed — check the Logs tab');
+        broadcastStatus(id, 'error', err.quota ? 'Not enough room in the resource quota — check the Logs tab' : 'Build failed — check the Logs tab');
         notifyProjectStopped(id);
       }
     })();
@@ -393,7 +393,7 @@ app.post('/api/projects/:id/restart', async (req, res) => {
       if (upErr.cancelled) return; // superseded by a stop/restart; that path owns status
       console.error(`[compose] restart/up failed for ${id}:`, upErr.message);
       setProjectStatus(id, 'error');
-      broadcastStatus(id, 'error', 'Build failed — check the Logs tab');
+      broadcastStatus(id, 'error', upErr.quota ? 'Not enough room in the resource quota — check the Logs tab' : 'Build failed — check the Logs tab');
       notifyProjectStopped(id);
     }
   })();

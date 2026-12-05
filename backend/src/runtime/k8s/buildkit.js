@@ -19,6 +19,7 @@ import { createHash } from 'crypto';
 import { kubectl, getOrNull } from './kubectl.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { registryUrl } from './registry.js';
+import { applyPodResources } from './resources.js';
 
 export const POD = 'buildkitd';
 const PORT = 1234;
@@ -91,6 +92,7 @@ export function buildkitPod({ s = settings, env = process.env, mount } = {}) {
       volumes: storage.volumes,
     },
   };
+  applyPodResources(pod.spec, 'buildkit');
   pod.metadata.annotations['loop.spec'] = createHash('sha256').update(JSON.stringify(pod.spec)).digest('hex').slice(0, 16);
   return pod;
 }

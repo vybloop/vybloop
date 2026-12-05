@@ -197,7 +197,9 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   if (entry.cancelled) throw new Cancelled();
 
   if (plan.pod.spec.hostNetwork) await syncHostNetworkPolicy();
-  const findPod = await start(fillImages(plan.pod, built));
+  // A quota refusal (kubectl.js says it plainly) goes in the log too.
+  const quota = err => { if (err.quota) buf.add(`[loop] ${err.message}`); throw err; };
+  const findPod = await start(fillImages(plan.pod, built)).catch(quota);
   const logsSince = new Date().toISOString();
   await publishPod(plan.pod, access, buf);
 
@@ -206,7 +208,7 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   let lastBeat = Date.now();
   while (true) {
     if (entry.cancelled) throw new Cancelled();
-    const p = await findPod();
+    const p = await findPod().catch(quota);
     const statuses = p?.status?.containerStatuses || [];
     const initFailed = (p?.status?.initContainerStatuses || []).find(s => s.state?.terminated?.exitCode);
     const stuck = [...(p?.status?.initContainerStatuses || []), ...statuses]

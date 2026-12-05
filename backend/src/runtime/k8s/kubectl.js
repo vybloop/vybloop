@@ -5,14 +5,27 @@
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { instance } from './instance.js';
+import { quotaMessage } from './resources.js';
+
+// A failed call's error; the API server's quota refusal said plainly (the
+// original stays in `stderr`).
+function failure(err, code) {
+  const quota = quotaMessage(err);
+  return Object.assign(new Error(quota || err.trim() || `kubectl exited with ${code}`), { stderr: err, quota: !!quota });
+}
 
 const execFileAsync = promisify(execFile);
 
 export async function kubectl(args, { input, namespace = instance.namespace, timeout = 60_000 } = {}) {
   const full = [...(namespace ? ['-n', namespace] : []), ...args];
   if (input === undefined) {
-    const { stdout } = await execFileAsync('kubectl', full, { timeout, maxBuffer: 64 * 1024 * 1024 });
-    return stdout;
+    try {
+      const { stdout } = await execFileAsync('kubectl', full, { timeout, maxBuffer: 64 * 1024 * 1024 });
+      return stdout;
+    } catch (err) {
+      if (typeof err.stderr === 'string' && quotaMessage(err.stderr)) throw failure(err.stderr, err.code);
+      throw err;
+    }
   }
   return new Promise((resolve, reject) => {
     const proc = spawn('kubectl', full);
@@ -25,7 +38,7 @@ export async function kubectl(args, { input, namespace = instance.namespace, tim
     proc.on('close', code => {
       clearTimeout(timer);
       if (code === 0) resolve(out);
-      else reject(Object.assign(new Error(err.trim() || `kubectl exited with ${code}`), { stderr: err }));
+      else reject(failure(err, code));
     });
     proc.stdin.end(typeof input === 'string' ? input : JSON.stringify(input));
   });

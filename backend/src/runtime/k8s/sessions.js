@@ -12,6 +12,7 @@ import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { prepareSandbox } from './sandbox.js';
 import { buildkitAddr } from './buildkit.js';
+import { applyPodResources } from './resources.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
 
 // Secret (in the work namespace, written by install.sh) holding the API keys
@@ -130,7 +131,7 @@ export function sessionPod({ projectId, type, spec, image }) {
   // opened from one (Ubuntu's default root:kvm 0660), or with a GPU (the
   // NVIDIA runtime's hook isn't known to work in one).
   const userns = caps.userns && (!caps.kvm || caps.kvmWorldRw) && !caps.gpu;
-  return {
+  const pod = {
     apiVersion: 'v1',
     kind: 'Pod',
     metadata: {
@@ -166,6 +167,8 @@ export function sessionPod({ projectId, type, spec, image }) {
       volumes,
     },
   };
+  applyPodResources(pod.spec, type);
+  return pod;
 }
 
 // Runs in the session's PTY:
@@ -215,7 +218,13 @@ if [ -z "$phase" ]; then
     fi
     exec 9>&-
   fi
-  sed "s|__LOOP_SANDBOX_IMAGE__|$img|g" "$manifest" | kubectl create -f - >/dev/null || exit 1
+  if ! err=$(sed "s|__LOOP_SANDBOX_IMAGE__|$img|g" "$manifest" | kubectl create -f - 2>&1 >/dev/null); then
+    printf '%s\\n' "$err"
+    case "$err" in *"exceeded quota"*)
+      printf '\\033[33m%s\\033[0m\\n' "Not enough room left in this Loop's resource quota to start the sandbox. Stop something that's running (a stack, a release, another terminal or agent session), then reconnect." ;;
+    esac
+    exit 1
+  fi
 fi
 if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=2s >/dev/null 2>&1; then
   info 'Starting sandbox...'

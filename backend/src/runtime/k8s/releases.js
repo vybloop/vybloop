@@ -14,6 +14,7 @@ import { capabilities } from './sessions.js';
 import { kubectl, getOrNull, listPods, selector } from './kubectl.js';
 import { runStackPod, deletePod, deletePodAndService, podPortsOf, podState, setPodAccess } from './stacks.js';
 import { TranslateError } from './compose.js';
+import { quotaMessage } from './resources.js';
 
 const ups = new Map(); // id -> { proc, cancelled }
 
@@ -98,7 +99,17 @@ async function startRelease(id, pod) {
   const deployment = releaseDeployment(pod, stamp);
   await deletePod(pod.metadata.name);
   await kubectl(['apply', '-f', '-'], { input: JSON.stringify(deployment) });
-  return () => releasePod(id, stamp);
+  // No pod yet: a quota refusal shows only on the Deployment (its ReplicaSet
+  // can't create the pod), so look there rather than wait it out.
+  return async () => {
+    const pod = await releasePod(id, stamp);
+    if (pod) return pod;
+    const d = await getOrNull('deployment', releasePodName(id));
+    const failure = d?.status?.conditions?.find(c => c.type === 'ReplicaFailure' && c.status === 'True');
+    const quota = failure && quotaMessage(failure.message);
+    if (quota) throw Object.assign(new Error(quota), { quota: true });
+    return null;
+  };
 }
 
 // Build and start the release, replacing the running one. The old pod keeps

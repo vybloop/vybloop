@@ -24,6 +24,8 @@
 // with a storage claim it is the whole claim, so stack-plan.js also refuses
 // bind mounts that resolve outside the repo before the pod is made.
 
+import { applyPodResources } from './resources.js';
+
 // Keys handled per service. Anything else in a service is an error.
 const SERVICE_KEYS = new Set([
   'build', 'image', 'command', 'entrypoint', 'environment', 'ports', 'volumes', 'restart',
@@ -471,6 +473,9 @@ export function translateStack(model, ctx) {
     ...(volumes.size ? { volumes: [...volumes.values()] } : {}),
   };
   if (Object.values(spec).some(v => v === undefined)) fail('internal error: undefined field in pod spec');
+  // ctx.podResources (tests): the settings by kind, instead of LOOP_POD_RESOURCES.
+  if (ctx.podResources) applyPodResources(spec, stack, ctx.podResources[stack]);
+  else applyPodResources(spec, stack);
 
   return {
     builds: ordered,
