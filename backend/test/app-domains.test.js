@@ -72,3 +72,17 @@ test('the release\'s first port gets its first routed domain', () => {
   assert.equal(withDomains(ports, [{ name: 'a.example.com', status: 'pending' }, { name: 'b.example.com', status: 'failing' }])[0].url, 'https://b.example.com');
   assert.deepEqual(withDomains([], [{ name: 'b.example.com', status: 'active' }]), []);
 });
+
+test('a wildcard gives every project a name under it; names of their own come first', async () => {
+  const { projectDomains } = await import('../src/app-domains.js');
+  const list = [
+    { name: '*.example.com', status: 'active', release: null, problem: null },
+    { name: 'example.com', status: 'active', release: 'shop', problem: null },
+    { name: 'blog.example.com', status: 'pending', release: 'other', problem: 'x' },
+  ];
+  assert.deepEqual(projectDomains(list, 'shop').map(d => [d.name, d.wildcard ?? null]),
+    [['example.com', null], ['shop.example.com', '*.example.com']]);
+  assert.deepEqual(projectDomains(list, 'blog').map(d => d.name), [], 'blog.example.com is taken by another release');
+  assert.deepEqual(projectDomains(list, 'x_y'), [], 'not a label');
+  assert.equal(withDomains([{ containerPort: 80 }], projectDomains(list, 'docs'))[0].url, 'https://docs.example.com');
+});
