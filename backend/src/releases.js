@@ -16,6 +16,7 @@ import { runtime } from './runtime/index.js';
 import { getReleases, saveRelease, getAppAccess } from './data.js';
 import { startBuildCapture, getOrCreateBuffer } from './log-manager.js';
 import { appUrls } from './app-urls.js';
+import { appDomains, withDomains } from './app-domains.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_ENV_BYTES = 256 * 1024;
@@ -161,10 +162,12 @@ export async function stopRelease(id) {
 // Everything the UI shows about a project's releases.
 export async function releaseSummary(id) {
   const releases = getReleases(id);
-  const [{ state, release }, ports, candidate] = await Promise.all([
+  const [{ state, release }, ports, candidate, domains] = await Promise.all([
     runtime.releaseState(id).catch(() => ({ state: 'unknown', release: null })),
     runtime.releasePorts(id).catch(() => []),
     deployCandidate(id),
+    // Its custom domains (app-domains.js), if this Loop has a domains service.
+    appDomains ? appDomains.forProject(id).catch(() => []) : [],
   ]);
   return {
     releases,
@@ -174,7 +177,9 @@ export async function releaseSummary(id) {
     lastDeployed: releases.find(r => r.status === 'deployed')?.n ?? null,
     deploying: deploying.get(id) ?? null,
     state,
-    ports: appUrls(id, ports, { kind: 'release' }),
+    // The first port's URL is its first routed custom domain, if any.
+    ports: withDomains(appUrls(id, ports, { kind: 'release' }), domains),
+    domains,
     candidate,
     access: getAppAccess(id, 'release'),
   };

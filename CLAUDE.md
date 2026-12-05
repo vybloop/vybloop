@@ -80,6 +80,8 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `DELETE` | `/api/folders/:folderId` | Delete a folder; its projects move back to the top level (never deleted). |
 | `GET` | `/api/templates` | List available project templates. |
 | `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range). |
+| `GET` | `/api/domains` | Custom domains for releases (see "Releases"): `{ enabled, manageUrl, limit, domains }`. |
+| `PUT` | `/api/domains/:name` | Attach a domain to a project's release. Body: `{ release }` (a project id, or `null` to detach). |
 | `GET` | `/api/session` | `{ user: { name, email } \| null, signOutUrl, accountUrl }`: the login token's `name`/`email` claims (`user` is null without a login check) and the account menu's links (`LOOP_AUTH_SIGNOUT_URL`, `LOOP_AUTH_ACCOUNT_URL`). |
 | `PATCH` | `/api/config` | Update config. |
 | `GET` | `/api/projects/:id/shared-files` | Files the agent shared with the UI, newest first (`{ file, name, kind: "image"\|"file", caption, size, createdAt }`). |
@@ -331,6 +333,8 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_STORAGE_CLAIM` | — | Keep data and state on this PersistentVolumeClaim instead of host directories (see "Storage on a claim"). |
 | `LOOP_GITHUB_BROKER_URL` | — | Get GitHub App installations and tokens from this service instead of a local App key (see "GitHub authentication"). |
 | `LOOP_GITHUB_BROKER_TOKEN_FILE` | — | With the broker: a file whose contents are sent as a bearer token on every call, read each time. |
+| `LOOP_DOMAINS_URL` | — | Custom domains for releases from this service (see "Releases"). |
+| `LOOP_DOMAINS_TOKEN_FILE` | — | With the domains service: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
 Settings in `.env` reach Loop through the `loop-env` Secret, which `install.sh` writes (not `dev.sh`).
@@ -344,7 +348,8 @@ A release is a project's compose stack built from a **commit** and run apart fro
 - **Which release is live** comes from the pod's `loop.release` annotation (`releaseState()`), never from the records, which only say `deploying` / `deployed` / `failed`; a deploy cut short by a Loop restart is marked failed at startup.
 - **Release env**: `/data/<id>/release.env` (outside the repo and every sandbox mount), seeded from the dev repo's `.env` on first read, edited in the dialog, applied on the next deploy.
 - **Access** (`GET /api/projects/:id/access`, `PUT …/access/:kind` with `{ public, allowed: [emails] }`, kinds `dev` and `release`): private by default. Loop only records it, as annotations on the app's Service (`loop.app/access`, `loop.app/allowed`), updated at once on a running app; whatever routes hostnames to the Services enforces it. An app reached on a host port isn't protected by it.
-- **UI**: the sidebar shows a release bar under the dev server bar (link when live) and a **Releases…** button for the dialog (status, Deploy/Stop/Start, history with rollback, deploy and app logs, env, access). SSE `release` events carry the summary (`GET /api/projects/:id/release`).
+- **Custom domains** (`app-domains.js`, with `LOOP_DOMAINS_URL`): Loop doesn't verify, route or get certificates for domains; a separate service does, and whatever routes hostnames to the Services serves them. The service answers `GET <url>` (`{ manageUrl, limit, domains: [{ name, status, release, problem }] }`, `status` one of `pending`, `active`, `failing`, `suspended`, `release` a project id or null, `problem` a sentence for the user or null) and `PUT <url>/<name>` with `{ release: <project id> | null }` (the domain, or a 4xx `{ error }` shown as is), with `LOOP_DOMAINS_TOKEN_FILE` as bearer as for the GitHub broker. The list is cached 30 s; the dialog asks afresh when it opens. A project's domains are in its release summary (`domains`), and its first `active` or `failing` one becomes the first port's URL, so the sidebar and the dialog link there. Endpoints: `GET /api/domains` (`{ enabled: false }` without a service; `?fresh=1` skips the cache) and `PUT /api/domains/:name` (`{ release }`; notifies both projects' release summaries). Adding domains and their DNS happen at `manageUrl`.
+- **UI**: the sidebar shows a release bar under the dev server bar (link when live) and a **Releases…** button for the dialog (status, custom domains with **Use a domain…** / Remove and **Add a domain ↗**, Deploy/Stop/Start, history with rollback, deploy and app logs, env, access). SSE `release` events carry the summary (`GET /api/projects/:id/release`).
 
 ### Storage on a claim — `runtime/k8s/instance.js`
 

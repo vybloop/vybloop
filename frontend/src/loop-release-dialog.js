@@ -4,7 +4,8 @@ import { iconClose, iconRefresh, iconExternal } from './icons.js';
 // "Releases" dialog, opened from the project sidebar. A release is the
 // project's compose stack built from a commit and run apart from Run/Stop
 // (backend/src/releases.js): deploy, stop/start, roll back, its logs, the
-// release env, and who may reach the release and the dev stack.
+// release env, who may reach the release and the dev stack, and its custom
+// domains (when this Loop has a domains service: backend/src/app-domains.js).
 class LoopReleaseDialog extends LitElement {
   static properties = {
     project: { attribute: false },
@@ -20,6 +21,8 @@ class LoopReleaseDialog extends LitElement {
     _access: { state: true },
     _accessText: { state: true },
     _accessSaved: { state: true },
+    _domains: { state: true },
+    _domainBusy: { state: true },
   };
 
   static styles = css`
@@ -89,6 +92,17 @@ class LoopReleaseDialog extends LitElement {
     }
     .access { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
     .access h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--fg-0); }
+    .domain { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line-soft); }
+    .domain:first-of-type { border-top: none; }
+    .domain .name { font-family: var(--font-mono, monospace); font-size: 12.5px; }
+    .domain .problem { flex-basis: 100%; color: var(--fg-3); font-size: 12px; }
+    .tag.pending, .tag.failing { background: oklch(0.85 0.18 90 / 0.15); color: oklch(0.85 0.18 90); }
+    .tag.suspended { background: oklch(0.72 0.18 25 / 0.15); color: var(--del); }
+    .tag.active { background: oklch(0.72 0.17 150 / 0.18); color: var(--add); }
+    select {
+      height: 30px; padding: 0 8px; border-radius: var(--radius-sm); border: 1px solid var(--line);
+      background: var(--bg-2); color: var(--fg-0); font: inherit; font-size: 12.5px;
+    }
     label.radio { display: flex; gap: 6px; align-items: center; font-size: 12.5px; margin: 3px 0; cursor: pointer; }
   `;
 
@@ -103,6 +117,8 @@ class LoopReleaseDialog extends LitElement {
     this._access = null;
     this._accessText = {};
     this._accessSaved = {};
+    this._domains = null;
+    this._domainBusy = false;
   }
 
   connectedCallback() {
@@ -112,6 +128,7 @@ class LoopReleaseDialog extends LitElement {
     this._load();
     this._loadEnv();
     this._loadAccess();
+    this._loadDomains();
     // While a deploy runs, follow it (the SSE summary covers status, not logs).
     this._poll = setInterval(() => {
       if (this._summary?.deploying != null) {
@@ -173,6 +190,34 @@ class LoopReleaseDialog extends LitElement {
     } catch (err) {
       this._error = err.message;
     }
+  }
+
+  async _loadDomains() {
+    try {
+      const res = await fetch('/api/domains?fresh=1');
+      const data = await res.json().catch(() => ({}));
+      this._domains = res.ok ? data : { enabled: true, error: data.error || `HTTP ${res.status}` };
+    } catch (err) {
+      this._domains = { enabled: true, error: err.message };
+    }
+  }
+
+  // Attach a domain to this release (or detach it: release null).
+  async _attach(name, release) {
+    this._domainBusy = true;
+    try {
+      const res = await fetch(`/api/domains/${encodeURIComponent(name)}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ release }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      this._error = null;
+    } catch (err) {
+      this._error = err.message;
+    }
+    await this._loadDomains();
+    await this._load();
+    this._domainBusy = false;
   }
 
   async _act(fn) {
@@ -260,6 +305,44 @@ class LoopReleaseDialog extends LitElement {
         <div class="row muted">Deploys the latest commit: ${s.candidate.subject}</div>` : html`
         <div class="row muted">Nothing to deploy yet: commit your work first.</div>`}
       ${s.candidate?.dirty ? html`<div class="row warn">There are uncommitted changes; they won't be in the release.</div>` : ''}
+    `;
+  }
+
+  _renderDomains() {
+    const d = this._domains;
+    if (!d?.enabled) return '';
+    const id = this.project.id;
+    const manage = d.manageUrl ? html`<a class="url" href=${d.manageUrl} target="_blank" rel="noopener noreferrer">Add a domain ${iconExternal}</a>` : '';
+    if (d.error) return html`
+      <div class="section">Custom domains</div>
+      <div class="err">${d.error}</div>`;
+    const mine = d.domains.filter(x => x.release === id);
+    const others = d.domains.filter(x => x.release !== id)
+      .sort((a, b) => Number(!!a.release) - Number(!!b.release) || a.name.localeCompare(b.name));
+    const routed = s => s === 'active' || s === 'failing';
+    return html`
+      <div class="section">Custom domains</div>
+      ${mine.map(x => html`
+        <div class="domain">
+          ${routed(x.status)
+            ? html`<a class="url name" href=${`https://${x.name}`} target="_blank" rel="noopener noreferrer">${x.name} ${iconExternal}</a>`
+            : html`<span class="name">${x.name}</span>`}
+          <span class="tag ${x.status}">${x.status}</span>
+          <span style="flex:1"></span>
+          <button class="btn" ?disabled=${this._domainBusy} @click=${() => this._attach(x.name, null)}>Remove</button>
+          ${x.problem ? html`<div class="problem">${x.problem}</div>` : ''}
+        </div>`)}
+      ${!d.domains.length ? html`<div class="muted">No custom domains yet. Add one on your account page, then pick it here.</div>`
+        : !mine.length ? html`<div class="muted">This release isn't on a custom domain.</div>` : ''}
+      <div class="row">
+        ${others.length ? html`
+          <select ?disabled=${this._domainBusy} @change=${(e) => { const v = e.target.value; e.target.value = ''; if (v) this._attach(v, id); }}>
+            <option value="">Use a domain…</option>
+            ${others.map(x => html`<option value=${x.name}>${x.name} (${x.status}${x.release ? `, on ${x.release}` : ''})</option>`)}
+          </select>` : ''}
+        ${manage}
+        ${d.limit != null ? html`<span class="muted">${d.domains.length} of ${d.limit} domains</span>` : ''}
+      </div>
     `;
   }
 
@@ -366,7 +449,7 @@ class LoopReleaseDialog extends LitElement {
         <div class="box" role="dialog" aria-label="Releases">
           <div class="head">
             <span class="title">Releases — ${this.project?.name}</span>
-            <button class="icon-btn" title="Reload" @click=${() => { this._load(); if (this._showLogs) this._loadLogs(); }}>${iconRefresh}</button>
+            <button class="icon-btn" title="Reload" @click=${() => { this._load(); this._loadDomains(); if (this._showLogs) this._loadLogs(); }}>${iconRefresh}</button>
             <button class="icon-btn" title="Close" @click=${() => this._close()}>${iconClose}</button>
           </div>
           <div class="hint">A release runs your compose stack from a commit, apart from Run/Stop: the agent's changes and restarts don't touch it, and it has its own data volumes.</div>
@@ -375,6 +458,7 @@ class LoopReleaseDialog extends LitElement {
             ${this._summary ? html`
               <div class="section">Status</div>
               ${this._renderStatus()}
+              ${this._renderDomains()}
               ${this._renderHistory()}
               ${this._renderLogs()}
               ${this._renderEnv()}

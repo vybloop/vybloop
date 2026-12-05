@@ -83,6 +83,7 @@ import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.j
 import { authSettings, createAuth, sessionInfo } from './auth.js';
 import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
+import { appDomains } from './app-domains.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
@@ -459,6 +460,40 @@ app.put('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
   setReleaseEnv(req.params.id, req.body?.env);
   res.json({ ok: true });
 }));
+
+// Custom domains for releases (app-domains.js): the ones this Loop may use,
+// and attaching one to a project's release. { enabled: false } without a
+// domains service.
+app.get('/api/domains', async (req, res) => {
+  if (!appDomains) return res.json({ enabled: false });
+  try {
+    res.json({ enabled: true, ...await appDomains.list({ fresh: req.query.fresh === '1' }) });
+  } catch (err) {
+    console.error('[domains]', err.message);
+    res.status(502).json({ error: 'The domains service isn\'t answering. Try again in a moment.' });
+  }
+});
+
+// { release: projectId | null }
+app.put('/api/domains/:name', async (req, res) => {
+  if (!appDomains) return res.status(404).json({ error: 'custom domains aren\'t available on this Loop' });
+  const release = req.body?.release ?? null;
+  if (release !== null) {
+    const project = typeof release === 'string' ? await getProject(release) : null;
+    if (!project) return res.status(404).json({ error: 'no such project' });
+    if (project.parentId) return res.status(400).json({ error: 'workstreams are not deployed; merge into the project and deploy it' });
+  }
+  try {
+    const before = (await appDomains.list()).domains.find(d => d.name === req.params.name)?.release;
+    const result = await appDomains.attach(req.params.name, release);
+    if (result.error) return res.status(400).json(result);
+    for (const id of new Set([before, release].filter(Boolean))) notifyRelease(id);
+    res.json(result);
+  } catch (err) {
+    console.error('[domains]', err.message);
+    res.status(502).json({ error: 'The domains service isn\'t answering. Try again in a moment.' });
+  }
+});
 
 // Who may reach a project's apps: { dev, release }, each { public, allowed }.
 app.get('/api/projects/:id/access', async (req, res) => {
