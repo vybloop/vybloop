@@ -15,6 +15,7 @@
 //           problem: a sentence for the user, or null
 //           manageUrl: where domains are added and their DNS set up
 //           under: for a hostname under a wildcard, the wildcard
+//           manageUrl (optional): where this domain's DNS is set up
 //           A wildcard, `*.example.com` (release null), serves nothing by
 //           itself: any name under it can be attached to a release with
 //           PUT <url>/<name>, which creates it (and detaching removes it).
@@ -41,6 +42,7 @@ const clean = d => ({
   release: typeof d.release === 'string' && d.release ? d.release : null,
   problem: typeof d.problem === 'string' && d.problem ? d.problem : null,
   under: typeof d.under === 'string' && d.under.startsWith('*.') ? d.under : null,
+  manageUrl: typeof d.manageUrl === 'string' && /^https?:\/\//i.test(d.manageUrl) ? d.manageUrl : null,
 });
 
 export function createDomains({ url, tokenFile = '', fetch: doFetch = fetch, readFile = p => readFileSync(p, 'utf8'), now = Date.now }) {

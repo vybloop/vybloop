@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import { iconClose, iconRefresh, iconExternal } from './icons.js';
+import { classifyHostname, zoneOf } from './domain-hostname.js';
 
 // "Releases" dialog, opened from the project sidebar. A release is the
 // project's compose stack built from a commit and run apart from Run/Stop
@@ -23,7 +24,7 @@ class LoopReleaseDialog extends LitElement {
     _accessSaved: { state: true },
     _domains: { state: true },
     _domainBusy: { state: true },
-    _subdomain: { state: true },
+    _hostInput: { state: true },
   };
 
   static styles = css`
@@ -93,17 +94,35 @@ class LoopReleaseDialog extends LitElement {
     }
     .access { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
     .access h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--fg-0); }
-    .domain { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line-soft); }
-    .domain:first-of-type { border-top: none; }
-    .domain .name { font-family: var(--font-mono, monospace); font-size: 12.5px; }
-    .domain .problem { flex-basis: 100%; color: var(--fg-3); font-size: 12px; }
-    .tag.pending, .tag.failing { background: oklch(0.85 0.18 90 / 0.15); color: oklch(0.85 0.18 90); }
+    .domains-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 18px; }
+    .domains-head .section { margin: 0 0 8px; }
+    .domains { border: 1px solid var(--line-soft); border-radius: var(--radius-sm); overflow: hidden; }
+    .domains th { text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-3); padding: 8px 10px; }
+    .domains td { padding: 8px 10px; }
+    .domains .none { padding: 10px 12px; }
+    .domains .problem { color: var(--fg-3); font-size: 12px; margin-top: 3px; }
+    .domains .add { padding: 12px; border-top: 1px solid var(--line-soft); background: var(--bg-0); display: flex; flex-direction: column; gap: 8px; }
+    .domains .add label { font-size: 12.5px; font-weight: 500; color: var(--fg-1); }
+    .add-row { display: flex; gap: 8px; }
+    .host-field {
+      flex: 1; display: flex; align-items: center; height: 30px; border-radius: var(--radius-sm);
+      border: 1px solid var(--line); background: var(--bg-1); padding-left: 10px;
+    }
+    .host-field input { flex: 1; height: 100%; border: 0; background: transparent; color: var(--fg-0); outline: none; padding: 0 10px 0 1px; }
+    .host-field.covered { border-color: var(--add); }
+    .host-field.unverified { border-color: oklch(0.75 0.12 250); }
+    .host-field.inuse { border-color: oklch(0.85 0.18 90); }
+    .host-field.invalid, .host-field.deep, .host-field.foreign { border-color: var(--del); }
+    button.btn.move { border-color: oklch(0.85 0.18 90); color: oklch(0.85 0.18 90); }
+    .hint-line { font-size: 12px; line-height: 1.5; min-height: 18px; }
+    .hint-line .ok { color: var(--add); }
+    .hint-line .info, .tag.pending { color: oklch(0.75 0.12 250); }
+    .hint-line .warn { color: oklch(0.85 0.18 90); }
+    .tag.pending { background: oklch(0.75 0.12 250 / 0.15); }
+    .tag.failing { background: oklch(0.85 0.18 90 / 0.15); color: oklch(0.85 0.18 90); }
     .tag.suspended { background: oklch(0.72 0.18 25 / 0.15); color: var(--del); }
     .tag.active { background: oklch(0.72 0.17 150 / 0.18); color: var(--add); }
-    input.sub {
-      height: 30px; width: 160px; padding: 0 8px; border-radius: var(--radius-sm); border: 1px solid var(--line);
-      background: var(--bg-0); color: var(--fg-0); font-family: var(--font-mono, monospace); font-size: 12.5px; text-align: right;
-    }
+    .sr { position: absolute; left: -9999px; }
     select {
       height: 30px; padding: 0 8px; border-radius: var(--radius-sm); border: 1px solid var(--line);
       background: var(--bg-2); color: var(--fg-0); font: inherit; font-size: 12.5px;
@@ -124,7 +143,7 @@ class LoopReleaseDialog extends LitElement {
     this._accessSaved = {};
     this._domains = null;
     this._domainBusy = false;
-    this._subdomain = {};
+    this._hostInput = '';
   }
 
   connectedCallback() {
@@ -314,66 +333,98 @@ class LoopReleaseDialog extends LitElement {
     `;
   }
 
-  // Attach a name typed under a wildcard (`*.example.com`): asks first if
-  // another release has it.
-  _attachUnder(wildcard) {
-    const label = (this._subdomain[wildcard] ?? this.project.id).trim().toLowerCase();
-    if (!label) return;
-    const name = `${label}.${wildcard.slice(2)}`;
-    const other = this._domains.domains.find(x => x.name === name && x.release && x.release !== this.project.id);
-    if (other && !confirm(`${name} serves ${other.release} now. Move it to this release?`)) return;
-    this._subdomain = { ...this._subdomain, [wildcard]: undefined };
-    return this._attach(name, this.project.id);
+  // Add the hostname typed in the Custom domains field (or move it here).
+  async _addHostname() {
+    const c = classifyHostname(this._hostInput, this._domains?.domains ?? [], this.project.id);
+    if (!['covered', 'unverified', 'inuse'].includes(c.kind)) return;
+    await this._attach(c.h, this.project.id);
+    if (!this._error) this._hostInput = '';
+  }
+
+  _renderDomainStatus(x) {
+    const verify = x.manageUrl ?? this._domains.manageUrl;
+    const zone = zoneOf(x.under ?? x.name);
+    const link = (text) => verify ? html`<a class="url" href=${verify} target="_blank" rel="noopener noreferrer">${text} ${iconExternal}</a>` : '';
+    if (x.status === 'active') return html`<span class="tag active">Active</span>`;
+    if (x.status === 'failing') return html`
+      <span class="tag failing">DNS check failing</span> ${link(`Check ${zone}`)}
+      ${x.problem ? html`<div class="problem">${x.problem} Still live for now.</div>` : ''}`;
+    if (x.status === 'suspended') return html`
+      <span class="tag suspended">Suspended</span> ${link(`Fix ${zone}`)}
+      ${x.problem ? html`<div class="problem">${x.problem}</div>` : ''}`;
+    return html`
+      <span class="tag pending">Not verified</span> ${link(`Verify ${zone}`)}
+      <div class="problem">Goes live once DNS checks pass.</div>`;
+  }
+
+  _renderHostnameHint(c, d) {
+    const manage = (text, url = d.manageUrl) => url ? html`<a class="url" href=${url} target="_blank" rel="noopener noreferrer">${text} ${iconExternal}</a>` : text;
+    const mono = t => html`<code>${t}</code>`;
+    const count = d.limit != null ? `${d.domains.filter(x => !x.under).length} of ${d.limit} domains used` : '';
+    switch (c.kind) {
+      case 'empty': return html`<span class="muted">Any hostname under one of your domains, like ${mono('shop.example.com')}.</span>`;
+      case 'invalid': return html`<span class="err">That isn't a valid hostname.</span>`;
+      case 'dup': return html`<span class="muted">Already on this release.</span>`;
+      case 'covered': return html`<span class="ok">Covered by ${mono(c.via)}. No DNS changes needed.</span>`;
+      case 'unverified': return html`<span class="info">${mono(c.via)} isn't verified yet. You can add it now; it goes live once DNS checks pass. ${manage(`Finish verifying ${zoneOf(c.via)}`, c.domain?.manageUrl ?? d.manageUrl)}</span>`;
+      case 'inuse': return html`<span class="warn">Serving ${mono(c.from)} now. Moving it takes it off that release.</span>`;
+      case 'deep': return c.via.startsWith('*.')
+        ? html`<span class="err">${mono(c.via)} covers one level of subdomain, so ${mono(c.h)} needs its own domain. ${manage('Manage domains')}</span>`
+        : html`<span class="err">${mono(c.via)} doesn't cover its subdomains. Add ${mono(c.h)} or ${mono(`*.${c.h.slice(c.h.indexOf('.') + 1)}`)} as a domain. ${manage('Manage domains')}</span>`;
+      default: return html`<span class="err">${mono(c.apex)} isn't one of your domains${count ? ` (${count})` : ''}. ${manage('Add it on your account page')}</span>`;
+    }
   }
 
   _renderDomains() {
     const d = this._domains;
     if (!d?.enabled) return '';
-    const id = this.project.id;
-    const manage = d.manageUrl ? html`<a class="url" href=${d.manageUrl} target="_blank" rel="noopener noreferrer">Add a domain ${iconExternal}</a>` : '';
     if (d.error) return html`
       <div class="section">Custom domains</div>
       <div class="err">${d.error}</div>`;
-    const wildcards = d.domains.filter(x => x.name.startsWith('*.'));
-    const mine = d.domains.filter(x => x.release === id);
-    // Domains to pick: not wildcards (a name is typed under those), and
-    // not already this release's; another release's moves here.
-    const others = d.domains.filter(x => x.release !== id && !x.name.startsWith('*.'))
-      .sort((a, b) => Number(!!a.release) - Number(!!b.release) || a.name.localeCompare(b.name));
-    const routed = s => s === 'active' || s === 'failing';
-    const domainCount = d.domains.filter(x => !x.under).length;
+    const id = this.project.id;
+    const mine = d.domains.filter(x => x.release === id)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const c = classifyHostname(this._hostInput, d.domains, id);
+    const canAdd = ['covered', 'unverified', 'inuse'].includes(c.kind);
+    const used = d.domains.filter(x => !x.under).length;
     return html`
-      <div class="section">Custom domains</div>
-      ${mine.map(x => html`
-        <div class="domain">
-          ${routed(x.status)
-            ? html`<a class="url name" href=${`https://${x.name}`} target="_blank" rel="noopener noreferrer">${x.name} ${iconExternal}</a>`
-            : html`<span class="name">${x.name}</span>`}
-          <span class="tag ${x.status}">${x.status}</span>
-          <span style="flex:1"></span>
-          <button class="btn" ?disabled=${this._domainBusy} @click=${() => this._attach(x.name, null)}>Remove</button>
-          ${x.problem ? html`<div class="problem">${x.problem}</div>` : ''}
-        </div>`)}
-      ${!d.domains.length ? html`<div class="muted">No custom domains yet. Add one on your account page, then pick it here.</div>`
-        : !mine.length ? html`<div class="muted">This release isn't on a custom domain.</div>` : ''}
-      ${wildcards.map(w => html`
-        <div class="row">
-          <input class="sub" spellcheck="false" autocapitalize="none" aria-label=${`Name under ${w.name}`}
-            .value=${this._subdomain[w.name] ?? id}
-            @input=${(e) => { this._subdomain = { ...this._subdomain, [w.name]: e.target.value }; }}
-            @keydown=${(e) => { if (e.key === 'Enter') this._attachUnder(w.name); }} />
-          <span class="name">.${w.name.slice(2)}</span>
-          <button class="btn" ?disabled=${this._domainBusy} @click=${() => this._attachUnder(w.name)}>Use</button>
-          ${!routed(w.status) ? html`<span class="tag ${w.status}">${w.status}</span>` : ''}
-        </div>`)}
-      <div class="row">
-        ${others.length ? html`
-          <select ?disabled=${this._domainBusy} @change=${(e) => { const v = e.target.value; e.target.value = ''; if (v) this._attach(v, id); }}>
-            <option value="">Use a domain…</option>
-            ${others.map(x => html`<option value=${x.name}>${x.name} (${x.status}${x.release ? `, on ${x.release}` : ''})</option>`)}
-          </select>` : ''}
-        ${manage}
-        ${d.limit != null ? html`<span class="muted">${domainCount} of ${d.limit} domains</span>` : ''}
+      <div class="domains-head">
+        <div class="section">Custom domains</div>
+        <span class="muted">${d.limit != null ? `${used} of ${d.limit} domains used · ` : ''}${d.manageUrl ? html`<a class="url" href=${d.manageUrl} target="_blank" rel="noopener noreferrer">Manage domains ${iconExternal}</a>` : ''}</span>
+      </div>
+      <div class="domains">
+        ${mine.length ? html`
+          <table>
+            <thead><tr><th>Hostname</th><th>Routed via</th><th>Status</th><th><span class="sr">Actions</span></th></tr></thead>
+            <tbody>
+              ${mine.map(x => html`
+                <tr>
+                  <td>${x.status === 'active' || x.status === 'failing'
+                    ? html`<a class="url sha" href=${`https://${x.name}`} target="_blank" rel="noopener noreferrer">${x.name} ${iconExternal}</a>`
+                    : html`<span class="sha">${x.name}</span>`}</td>
+                  <td class="sha muted">${x.under ?? x.name}</td>
+                  <td>${this._renderDomainStatus(x)}</td>
+                  <td class="act"><button class="btn" ?disabled=${this._domainBusy} @click=${() => this._attach(x.name, null)}>Remove</button></td>
+                </tr>`)}
+            </tbody>
+          </table>` : html`<div class="muted none">This release isn't on a custom domain.</div>`}
+        <div class="add">
+          <label for="hostname">Add a hostname</label>
+          <div class="add-row">
+            <div class="host-field ${c.kind}">
+              <span class="sha muted">https://</span>
+              <input id="hostname" class="sha" spellcheck="false" autocapitalize="none" autocomplete="off"
+                placeholder=${d.domains.length ? `e.g. ${id}.${zoneOf(d.domains.find(x => !x.under)?.name ?? 'example.com')}` : 'e.g. shop.example.com'}
+                .value=${this._hostInput}
+                @input=${(e) => { this._hostInput = e.target.value; }}
+                @keydown=${(e) => { if (e.key === 'Enter') this._addHostname(); }} />
+            </div>
+            ${c.kind === 'inuse'
+              ? html`<button class="btn move" ?disabled=${this._domainBusy} @click=${() => this._addHostname()}>Move here</button>`
+              : html`<button class="btn primary" ?disabled=${this._domainBusy || !canAdd} @click=${() => this._addHostname()}>Add domain</button>`}
+          </div>
+          <div class="hint-line">${this._renderHostnameHint(c, d)}</div>
+        </div>
       </div>
     `;
   }
