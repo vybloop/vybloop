@@ -1,4 +1,4 @@
-// The sandbox side of the sandbox API (sandbox-api.js): two dependency-free
+// The sandbox side of the sandbox API (sandbox-api.js): dependency-free
 // Node scripts Loop writes into /claudeconfig at startup, so changing them
 // needs a Loop restart, not a sandbox image rebuild. They need the sandbox's
 // `node` (claude-inner ships it) and the env every session pod gets:
@@ -17,13 +17,20 @@
 //                    loop-api.js logs [--release] [--since 1h|6h|24h|7d] [--grep TEXT] [--before MS] [--json]
 //                    loop-api.js metrics [--range R] | --list [--dev] | <name> [--dev] [--range R] [--json]
 //                  (the apps' log history and metrics, for the agent: agent-access.js)
+//                    loop-api.js memory-note             (hook input on stdin: what the guard below stopped)
+//                    loop-api.js memory-kill <json>      (the guard's report)
 //   loop-watch.js  watches /project from inside the sandbox and reports
 //                  changes to Loop (runs next to the session's command, in its container),
 //                  through the loop-api.js next to it.
-import { writeFileSync } from 'fs';
+//   loop-memory.cjs  stops the largest program before the sandbox reaches its
+//                  memory limit (sandbox/loop-memory.cjs, its own file); runs
+//                  inside loop-watch.js.
+import { writeFileSync, readFileSync } from 'fs';
 
 export const API_CLIENT_PATH = '/claudeconfig/loop-api.js';
 export const WATCHER_PATH = '/claudeconfig/loop-watch.js';
+const GUARD_PATH = '/claudeconfig/loop-memory.cjs';
+const GUARD = readFileSync(new URL('./sandbox/loop-memory.cjs', import.meta.url), 'utf8');
 
 const API_CLIENT = `#!/usr/bin/env node
 // Written by Loop (sandbox-client.js); talks to Loop's sandbox API.
@@ -203,6 +210,22 @@ async function main() {
     case 'workspace-changed':
       await call('/workspace-changed', json({ git: args[0] === 'git' }));
       return;
+    // A PostToolUse / PostToolUseFailure hook: hand the agent the guard's
+    // note, once (the rename decides between hooks running at the same time).
+    case 'memory-note': {
+      const input = await readStdin(1000);
+      const file = process.env.LOOP_MEMORY_NOTE || '/tmp/loop-memory-note';
+      const mine = file + '.' + process.pid;
+      let text;
+      try { fs.renameSync(file, mine); text = fs.readFileSync(mine, 'utf8').trim(); fs.unlinkSync(mine); } catch { return; }
+      let event = 'PostToolUse';
+      try { event = JSON.parse(input).hook_event_name || event; } catch {}
+      if (text) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }));
+      return;
+    }
+    case 'memory-kill':
+      await call('/memory-kill', json(JSON.parse(args[0])));
+      return;
     case 'show':
       return show(args);
     case 'git-credential': {
@@ -337,13 +360,23 @@ function watchGit() {
 readIgnores();
 watchDir(root);
 watchGit();
+// The memory guard (loop-memory.cjs). LOOP_MAIN_PID: the agent or shell.
+if (process.env.LOOP_MAIN_PID) {
+  try {
+    require('./loop-memory.cjs').start({
+      main: Number(process.env.LOOP_MAIN_PID),
+      report: e => execFile(process.execPath, [path.join(__dirname, 'loop-api.js'), 'memory-kill', JSON.stringify({ ...e, session: process.env.LOOP_SESSION_TYPE })], { timeout: 20000 }, () => {}),
+    });
+  } catch (err) { console.error('loop-memory: ' + err.message); }
+}
 console.error('loop-watch: watching ' + watches.size + ' directories under ' + root);
 `;
 
 export function installSandboxClient() {
   writeFileSync(API_CLIENT_PATH, API_CLIENT, { mode: 0o755 });
+  writeFileSync(GUARD_PATH, GUARD);
   writeFileSync(WATCHER_PATH, WATCHER, { mode: 0o755 });
 }
 
 // For tests: the scripts as written.
-export const scripts = { API_CLIENT, WATCHER };
+export const scripts = { API_CLIENT, WATCHER, GUARD };

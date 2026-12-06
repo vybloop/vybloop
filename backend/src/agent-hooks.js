@@ -6,6 +6,7 @@ import { API_CLIENT_PATH } from './sandbox-client.js';
 
 const HOOK_SCRIPT_PATH = '/claudeconfig/loop-notify-done.sh';
 const START_SCRIPT_PATH = '/claudeconfig/loop-notify-start.sh';
+const MEMORY_SCRIPT_PATH = '/claudeconfig/loop-memory-note.sh';
 const SETTINGS_PATH = '/claudeconfig/settings.json';
 // Left behind by Loop versions that took these events over a Unix socket.
 const OLD_SOCKET_PATH = '/claudeconfig/loop-events.sock';
@@ -13,6 +14,16 @@ const OLD_SOCKET_PATH = '/claudeconfig/loop-events.sock';
 export function notifyScript(event) {
   return `#!/bin/sh
 exec node ${API_CLIENT_PATH} event ${event}
+`;
+}
+
+// After every tool call: if the memory guard (sandbox/loop-memory.cjs) stopped
+// a program, tell the agent why. Nearly always there's no note, and then it
+// starts nothing.
+export function memoryNoteScript() {
+  return `#!/bin/sh
+[ -s "\${LOOP_MEMORY_NOTE:-/tmp/loop-memory-note}" ] || exit 0
+exec node ${API_CLIENT_PATH} memory-note
 `;
 }
 
@@ -32,6 +43,8 @@ export function installAgentHooks() {
   writeFileSync(HOOK_SCRIPT_PATH, notifyScript('agent-done'), { mode: 0o755 });
   writeFileSync(START_SCRIPT_PATH, notifyScript('agent-start'), { mode: 0o755 });
 
+  writeFileSync(MEMORY_SCRIPT_PATH, memoryNoteScript(), { mode: 0o755 });
+
   let settings = {};
   if (existsSync(SETTINGS_PATH)) {
     try { settings = JSON.parse(readFileSync(SETTINGS_PATH, 'utf8')); } catch {}
@@ -39,6 +52,9 @@ export function installAgentHooks() {
   if (!settings.hooks) settings.hooks = {};
   mergeHook(settings, 'Stop', HOOK_SCRIPT_PATH, 'loop-notify-done');
   mergeHook(settings, 'UserPromptSubmit', START_SCRIPT_PATH, 'loop-notify-start');
+  // Both: a command whose program was stopped may fail or not.
+  mergeHook(settings, 'PostToolUse', MEMORY_SCRIPT_PATH, 'loop-memory-note');
+  mergeHook(settings, 'PostToolUseFailure', MEMORY_SCRIPT_PATH, 'loop-memory-note');
   writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2));
 
   rmSync(OLD_SOCKET_PATH, { force: true });

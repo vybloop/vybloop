@@ -239,6 +239,7 @@ Everything a sandbox tells Loop or asks of it goes over HTTP to Loop's own serve
 | `POST /show` | `{ what: "logs" \| "metrics", kind, range, q, name, caption }` | `loop-api.js show logs`, `show metrics` |
 | `POST /git-credential` | `{ host, owner }` → `{ username, password }` or `{}` | the git credential helper |
 | `POST /workspace-changed` | `{ git: bool }` | the workspace watcher |
+| `POST /memory-kill` | `{ session, name, processes, bytes, used, limit }` | the memory guard (see "Running out of memory") |
 | `POST /app-logs` | `{ kind: "dev"\|"release", q, range, before }` → the log history's answer | `loop-api.js logs` (see "Agent access to logs and metrics") |
 | `POST /app-metrics` | `{ what: "resources"\|"app-metrics"\|"app-metric", range, name, type, kind }` | `loop-api.js metrics` |
 
@@ -437,6 +438,15 @@ Off by default: Loop has no login of its own, and anyone who can reach its port 
 Every build (sandbox images in the session PTY, stack and release images) gets its daemon's address from `buildkitAddr()`. By default that's `LOOP_BUILDKIT_ADDR`. With `LOOP_BUILDKIT=pod`, the first build creates the pod `buildkitd` (label `loop.kind=buildkit`) in the work namespace and waits for it: rootless BuildKit with no process sandbox (uid 1000, no privileges; seccomp and AppArmor unconfined only with `LOOP_BUILDKIT_UNCONFINED=1`, for runc), listening on TCP 1234 on the pod network. Its cache is `/state/buildkit` in Loop's storage (an init container chowns it), so it survives the pod; `buildkitd.toml` comes from the settings (GC cap, plain HTTP for a registry Loop speaks HTTP to). A check every minute deletes the pod once no `buildctl build` process (all builds are Loop's children, the PTY ones included) has run for `LOOP_BUILDKIT_IDLE_MINUTES`. A pod made from older settings (its `loop.spec` hash) is replaced on the next build when none is running. If it won't start, a session starts on the base image with a warning and a stack fails with the error.
 
 What a deployment in this mode needs: the registry reachable from the pod network (not `127.0.0.1`), registry credentials through `DOCKER_CONFIG` (buildctl hands them to the daemon per build; the daemon holds none), and, since the TCP port has no auth, a NetworkPolicy that admits only Loop's pod to `loop.kind=buildkit` pods.
+
+### Running out of memory — `backend/src/sandbox/loop-memory.cjs`, `backend/src/memory-notices.js`
+
+At a sandbox's memory limit the kernel kills all of it, the agent included: kubelets set `memory.oom.group`, and under gVisor the whole sandbox is one process to the kernel. Two things soften that:
+
+- **The memory guard** stops the largest program shortly before the limit (it keeps 15% free, at most 1 GiB), so the agent survives and sees its command fail. It runs inside `loop-watch.js` (no process of its own; `MAIN_SCRIPT` passes the session command's pid as `LOOP_MAIN_PID`), checks every second, five times a second above half the limit, and does nothing without a limit. Usage is cgroup v2's less file cache, or under gVisor the anonymous memory in `/proc/meminfo` (its cgroup usage counts mapped program files the host doesn't charge). `choose()` picks a *program*, e.g. a browser with all its processes but not the test runner driving it, and never the session's command, anything run from `/opt/loop`, or itself. What it stopped goes to `/tmp/loop-memory.log` (the agents' instructions mention it; Codex has only that), to `/tmp/loop-memory-note`, which the `PostToolUse`/`PostToolUseFailure` hooks hand to Claude Code once as `additionalContext`, and to Loop (`POST /memory-kill`). An image without `node` has no guard.
+- **After a whole sandbox was killed** (`OOMKilled`, read from the container's state: the pod's phase can lag), `getOrCreateSession()` says so in the new terminal and resumes a Claude Code conversation as after idle reaping, with a line in its system prompt about what happened. It doesn't prompt the agent to go on by itself, which could loop.
+
+Either way the project page shows a card under the agent's terminal until it's dismissed (`memory` SSE event, also in the `/events` snapshot; `DELETE /api/projects/:id/memory-notice`; `loop-memory-notice.js`). Only the latest notice per project is kept, in memory.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 

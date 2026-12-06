@@ -36,6 +36,7 @@ app.use(API_PREFIX, sandboxApiRouter({
     calls.push({ kind: 'cred', projectId, host, owner });
     return owner === 'acme' ? { username: 'x-access-token', password: 'secret-token' } : null;
   },
+  onMemoryKill: (projectId, kill) => { calls.push({ kind: 'memory', projectId, kill }); },
   onWorkspaceChanged: (projectId, { git }) => { calls.push({ kind: 'changed', projectId, git }); },
   appLogs: async (projectId, o) => {
     calls.push({ call: 'logs', projectId, ...o });
@@ -232,14 +233,16 @@ test('the session wrapper becomes the command, and keeps the watcher running', a
   assert.match(relay, /env kill -WINCH/);
   const marks = join(dir, `watch-${Math.random().toString(36).slice(2)}`);
   // The "watcher" records each start and exits after a moment, like one an agent killed.
-  const watcher = `echo start >> '${marks}'; sleep 0.3`;
+  const watcher = `echo "start $LOOP_MAIN_PID" >> '${marks}'; sleep 0.3`;
   const p = spawn('sh', ['-c', MAIN_SCRIPT, 'loop-session', watcher, 'sh', '-c', 'echo "pid $$"; sleep 3'], { stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   p.stdout.on('data', d => { out += d; });
   const code = await new Promise(resolve => p.on('close', resolve));
   assert.equal(code, 0);
   assert.equal(out.trim(), `pid ${p.pid}`, 'the command runs as the wrapper itself (exec), keeping its pid');
-  const starts = readFileSync(marks, 'utf8').trim().split('\n').length;
+  const lines = readFileSync(marks, 'utf8').trim().split('\n');
+  assert.equal(lines[0], `start ${p.pid}`, 'the memory guard in the watcher knows the command\'s pid');
+  const starts = lines.length;
   assert.ok(starts >= 2, `the watcher is restarted after it exits (started ${starts} times)`);
 });
 
@@ -329,6 +332,14 @@ test('hook scripts report over the API, and never fail without it', async () => 
   const l = await runSh(notifyScript('agent-done'), [], noApi);
   assert.equal(l.code, 0, l.err);
   assert.equal(calls.length, 1);
+});
+
+test('client: the memory guard\'s report, cleaned up', async () => {
+  calls.length = 0;
+  const kill = { session: 'shell', name: 'chr\u001b[31mome', processes: 3, bytes: 10, used: 20, limit: -1, extra: 'x' };
+  const r = await runClient(['memory-kill', JSON.stringify(kill)], { env: clientEnv('cx') });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(calls, [{ kind: 'memory', projectId: 'cx', kill: { session: 'shell', name: 'chr[31mome', processes: 3, bytes: 10, used: 20, limit: 0 } }]);
 });
 
 test('storeSharedFile keeps exactly the declared bytes, or nothing', async () => {

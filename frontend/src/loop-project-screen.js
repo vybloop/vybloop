@@ -10,6 +10,7 @@ import './loop-metrics-view.js';
 import './loop-release-page.js';
 import './loop-setup-page.js';
 import './loop-agent-access.js';
+import './loop-memory-notice.js';
 import { PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './project-views.js';
 import {
   iconArrowLeft, iconPlay, iconStop, iconRefresh,
@@ -149,6 +150,7 @@ class LoopProjectScreen extends LitElement {
     _rightWidth: { state: true },
     _agentPending: { state: true },
     _agentRead: { state: true },
+    _memoryNotice: { state: true },
     _dragOverFiles: { state: true },
     _dropTargetDir: { state: true },
     _draggingPath: { state: true },
@@ -1984,6 +1986,7 @@ class LoopProjectScreen extends LitElement {
     this._shownText = new Map();
     this._agentPending = [];
     this._agentRead = null;
+    this._memoryNotice = null;
     this._stale = false;
     this._buildError = '';
     this._commitMsg = '';
@@ -3318,6 +3321,8 @@ class LoopProjectScreen extends LitElement {
       }
       if (!pending.length && this._agentAsks) { this._agentAsks = false; this._updateTitle(); }
     });
+    // Something in a sandbox ran out of memory (loop-memory-notice.js).
+    this._sse.addEventListener('memory', (e) => { this._memoryNotice = JSON.parse(e.data).notice; });
     this._sse.addEventListener('agent-read', (e) => { this._agentRead = JSON.parse(e.data); });
     this._sse.addEventListener('agent-busy', (e) => {
       this._setAgentBusy(JSON.parse(e.data).busy);
@@ -5448,6 +5453,7 @@ class LoopProjectScreen extends LitElement {
           ` : ''}
 
           ${this._narrow && page === 'work' && !this._pane.open ? this._renderOffer() : ''}
+          ${agentVisible && this._memoryNotice ? html`<loop-memory-notice .projectId=${this.project.id} .notice=${this._memoryNotice} @dismiss=${() => { this._memoryNotice = null; }}></loop-memory-notice>` : ''}
           ${agentVisible ? access(false) : ''}
         </div>
 

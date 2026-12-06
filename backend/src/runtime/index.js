@@ -7,14 +7,16 @@
 //
 // Sandboxes (agent/shell terminals)
 //   capabilities() -> { kvm, gpu, userns }
-//   sessionCommand({ projectId, type, repoPath, spec }) -> { command, image }
+//   sessionCommand({ projectId, type, repoPath, spec, notice }) -> { command, image }
 //       argv to run in the session's PTY (spec: agent-cli.js sessionSpec), and
 //       the sandbox image it runs on. Builds the image first, in the PTY, when
-//       it isn't cached.
+//       it isn't cached. notice: text to show in the PTY first.
 //   destroySessions({ projectId, type }) — after the PTYs are destroyed, remove
 //       anything that outlives them. Either field may be omitted (= all).
 //   listSessions() -> [{ projectId, type }]: the sandboxes that exist, attached
 //       to a PTY or not
+//   sessionOutOfMemory(projectId, type) -> { at, limit } if its sandbox was killed
+//       at its memory limit and not replaced yet, else null
 //   describeSandbox(repoPath) -> { image, built, layers, error, warnings }
 //   sandboxApiUrl(port) -> the sandbox API's base URL (sandbox-api.js) as a
 //       sandbox reaches it, Loop serving on `port`

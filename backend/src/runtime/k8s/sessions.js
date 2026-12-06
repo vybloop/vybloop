@@ -12,7 +12,7 @@ import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { prepareSandbox } from './sandbox.js';
 import { buildkitAddr } from './buildkit.js';
-import { applyPodResources } from './resources.js';
+import { applyPodResources, parseQuantity } from './resources.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
 
 // Secret (in the work namespace, written by install.sh) holding the API keys
@@ -59,7 +59,8 @@ export function sessionSecret({ projectId, type, spec }) {
 //     some sandboxed runtimes (gVisor) inotify doesn't see writes another
 //     container makes to a shared volume. Restarted if it exits (an agent
 //     may kill stray node processes); skipped if the image has no node.
-//     Its output goes to /tmp/loop-watch.log, not the terminal.
+//     Its output goes to /tmp/loop-watch.log, not the terminal. The memory
+//     guard runs inside it and needs the command's pid (LOOP_MAIN_PID).
 //   - Terminal resizes, as SIGWINCH to the terminal's foreground process
 //     group: some runtimes (gVisor) change the TTY's size on attach without
 //     signalling it, so full-screen programs keep drawing at the old size.
@@ -69,7 +70,7 @@ main=$$
 watch=$1; shift
 if [ -n "$watch" ] && command -v node >/dev/null 2>&1; then
   ( while kill -0 "$main" 2>/dev/null; do
-      sh -c "$watch" >>/tmp/loop-watch.log 2>&1
+      LOOP_MAIN_PID=$main sh -c "$watch" >>/tmp/loop-watch.log 2>&1
       sleep 2
     done ) </dev/null >/dev/null 2>&1 &
 fi
@@ -171,6 +172,22 @@ export function sessionPod({ projectId, type, spec, image }) {
   return pod;
 }
 
+// Whether the session's main process has ended. Asked of the container: the
+// pod's phase can stay Running for some seconds after it.
+const mainEnd = pod => pod?.status?.containerStatuses?.find(c => c.name === 'main')?.state?.terminated;
+
+// If the session's sandbox was killed at its memory limit and hasn't been
+// replaced yet: { at (ms), limit (bytes, or null) }; else null.
+export function outOfMemory(pod) {
+  const end = mainEnd(pod);
+  if (end?.reason !== 'OOMKilled' || pod.metadata.deletionTimestamp) return null;
+  const limit = pod.spec?.containers?.find(c => c.name === 'main')?.resources?.limits?.memory;
+  return { at: Date.parse(end.finishedAt) || Date.now(), limit: parseQuantity(limit) };
+}
+export async function sessionOutOfMemory(projectId, type) {
+  return outOfMemory(await getOrNull('pod', sessionPodName(projectId, type)));
+}
+
 // Runs in the session's PTY:
 //   $1 warning  $2 tag  $3 dockerfile  $4 context  $5 base image  $6 pod  $7 manifest  $8 namespace
 //   $9 BuildKit address
@@ -187,6 +204,10 @@ if [ -n "$warning" ]; then
   sleep 3
 fi
 phase=$(kubectl get pod "$pod" -o 'jsonpath={.status.phase}{" "}{.metadata.deletionTimestamp}' 2>/dev/null)
+# The main process has ended, but the phase doesn't say so yet.
+if [ "$phase" = "Running " ] && [ -n "$(kubectl get pod "$pod" -o 'jsonpath={.status.containerStatuses[?(@.name=="main")].state.terminated.finishedAt}' 2>/dev/null)" ]; then
+  phase="Failed "
+fi
 case "$phase" in
   *" "?*)
     info "Waiting for the previous sandbox to stop..."
@@ -253,10 +274,10 @@ exec kubectl -n "$ns" attach -q -it "$pod" -c main
 
 // The argv for the session's PTY (see SESSION_SCRIPT) and the image the session
 // runs on: the running pod's when there is one to reattach to.
-export async function sessionCommand({ projectId, type, repoPath, spec }) {
+export async function sessionCommand({ projectId, type, repoPath, spec, notice = '' }) {
   const name = sessionPodName(projectId, type);
   const existing = await getOrNull('pod', name);
-  const running = existing && !existing.metadata.deletionTimestamp && ['Pending', 'Running'].includes(existing.status?.phase);
+  const running = existing && !existing.metadata.deletionTimestamp && !mainEnd(existing) && ['Pending', 'Running'].includes(existing.status?.phase);
   const sandbox = running ? { image: existing.metadata.annotations?.['loop.image'] } : await prepareSandbox(repoPath);
 
   // The token Secret must exist before the pod is created. Applying it again
@@ -269,7 +290,7 @@ export async function sessionCommand({ projectId, type, repoPath, spec }) {
   const manifest = join(SESSION_DIR, `${name}.json`);
   writeFileSync(manifest, JSON.stringify(sessionPod({ projectId, type, spec, image: '__LOOP_SANDBOX_IMAGE__' })));
   let { tag = '', dockerfile = '', context = '' } = sandbox.build || {};
-  let warning = sandbox.warning || '';
+  let warning = [notice, sandbox.warning].filter(Boolean).join('\n');
   let addr = '';
   if (tag) {
     // Starts BuildKit if Loop runs it on demand. If it won't start, the

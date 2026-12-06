@@ -20,7 +20,13 @@ export const AGENT_INSTRUCTIONS = [
   'Tools needed in every session belong in `.loop/sandbox.Dockerfile`, not setup scripts: a Dockerfile fragment (RUN/ENV/COPY, no FROM; build context `.loop/`) that Loop layers on the base image and caches. Keep each RUN self-contained (`apt-get update && apt-get install -y …`). Also install the tool in this session; the image rebuilds on the next sandbox start, so ask the user to restart the sandbox from the Loop menu to verify the build.',
   'Before writing a fragment, check the shared layer library in /claudeconfig/loop-sandbox-layers.json; to use a layer, add its id to `.loop/sandbox.json` (`{ "use": ["<id>"] }`) instead of copying it.',
   'To show or hand over a file, run `node /claudeconfig/loop-api.js show <file-or-dir> [caption]`; it opens beside this terminal in Loop (images previewed, others downloadable). Use it for screenshots that explain a result and for deliverables (built apps, binaries, PDFs, exports). Directories are zipped, so share the build output (e.g. dist/), not the repo or node_modules.',
+  // The memory guard (sandbox/loop-memory.cjs). Claude Code is also told by a
+  // hook (agent-hooks.js); for Codex this is the only way to find out.
+  'If a program here dies for no clear reason (exit 137, "Killed", a browser that closes by itself), read /tmp/loop-memory.log: Loop stops the largest program when the sandbox nears its memory limit. Then run it with less memory instead of retrying it as it was. Close browsers when done with them.',
 ];
+
+// The next start after the whole sandbox was killed at its limit.
+const OUT_OF_MEMORY_INSTRUCTION = 'This sandbox was just restarted because the previous one ran out of memory while you were working. Files in /project are intact; every process, and anything installed or written elsewhere, is gone. Whatever was running last probably caused it: tell the user, and run it with less memory this time.';
 
 // Hardware virtualisation, when the runtime can give it to sandboxes (every
 // sandbox, agent and shell, gets it so QEMU etc. can use -accel kvm). Compose
@@ -74,11 +80,11 @@ function apiParts(projectId) {
 }
 
 // A spec with the sandbox API parts merged in.
-function withApi(projectId, spec) {
+function withApi(projectId, type, spec) {
   const api = apiParts(projectId);
   return {
     ...spec,
-    env: { ...spec.env, ...api.env },
+    env: { ...spec.env, ...api.env, LOOP_SESSION_TYPE: type },
     secretEnv: { ...api.secretEnv },
     ...(api.watcher ? { watcher: api.watcher } : {}),
   };
@@ -109,7 +115,7 @@ function commonEnv(projectId) {
 // Every sandbox also mounts /claudeconfig and the agent CLIs at /opt/loop, runs
 // under an init (so orphaned children are reaped) and gets KVM when available.
 const AGENT_SPECS = {
-  claude: (projectId, caps, { resume } = {}) => ({
+  claude: (projectId, caps, { resume, outOfMemory } = {}) => ({
     env: {
       CLAUDE_CONFIG_DIR: '/claudeconfig',
       // The CLI lives on a read-only shared volume (agent-toolchain.js); updates
@@ -120,7 +126,7 @@ const AGENT_SPECS = {
     passEnv: ['ANTHROPIC_API_KEY'],
     argv: [
       'claude', '--dangerously-skip-permissions',
-      '--append-system-prompt', agentInstructions(caps).join(' '),
+      '--append-system-prompt', [...agentInstructions(caps), ...(outOfMemory ? [OUT_OF_MEMORY_INSTRUCTION] : [])].join(' '),
       ...(resume ? ['--resume', resume] : []),
     ],
   }),
@@ -138,11 +144,12 @@ const AGENT_SPECS = {
 // unknown type. The agent runs whichever CLI this project is set to (its own
 // choice, else the global default), resolved per session start, so two
 // workstreams of the same project can run different CLIs.
-// opts.resume: a conversation id to resume (Claude Code only).
+// opts.resume: a conversation id to resume; opts.outOfMemory: the previous
+// sandbox was killed at its memory limit, so say so (both Claude Code only).
 export function sessionSpec(type, projectId, caps = {}, opts = {}) {
-  if (type === 'agent') return withApi(projectId, AGENT_SPECS[getAgentCli(projectId)](projectId, caps, opts));
+  if (type === 'agent') return withApi(projectId, type, AGENT_SPECS[getAgentCli(projectId)](projectId, caps, opts));
   if (type === 'shell') {
-    return withApi(projectId, {
+    return withApi(projectId, type, {
       env: { GIT_CONFIG_GLOBAL: '/claudeconfig/gitconfig', TZ: getTimezone(), ...EDITOR_ENV, LOOP_PROJECT_ID: projectId },
       passEnv: [],
       argv: ['bash'],

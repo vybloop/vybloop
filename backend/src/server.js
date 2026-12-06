@@ -62,6 +62,7 @@ import {
   getProjectLabel,
   getHostPort,
   setProjectAgentCli,
+  getAgentCli,
   getAppAccess,
   setAppAccess,
   setAgentSession,
@@ -92,6 +93,7 @@ import { logHistoryFromEnv } from './log-history.js';
 import { openBuildLog, searchBuildLogs } from './build-logs.js';
 import { mergeBuildLines } from './log-merge.js';
 import { createAgentAccess } from './agent-access.js';
+import { createMemoryNotices } from './memory-notices.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
@@ -167,6 +169,8 @@ setSandboxApi({
   url: runtime.sandboxApiUrl(process.env.PORT || 9876),
   tokenFor: projectId => tokenFor(sandboxKey, projectId),
 });
+// What ran out of memory, for the user (memory-notices.js).
+const memoryNotices = createMemoryNotices({ broadcast: broadcastEvent });
 app.use(API_PREFIX, sandboxApiRouter({
   key: sandboxKey,
   onRequest: projectId => noteActivity(projectId),
@@ -187,6 +191,10 @@ app.use(API_PREFIX, sandboxApiRouter({
   // sandboxes; an instance belongs to one user, whose repos they all work on.
   getCredential: (projectId, { owner }) => getCredentialForOwner(owner),
   onWorkspaceChanged: (projectId, { git }) => notifyWorkspaceChanged(projectId, { git }),
+  onMemoryKill: (projectId, kill) => {
+    console.log(`[memory] ${projectId}/${kill.session}: stopped ${JSON.stringify(kill.name)} (${Math.round(kill.bytes / 2 ** 20)} MiB) near the sandbox's limit`);
+    memoryNotices.program(projectId, { ...kill, agentTold: kill.session === 'agent' && getAgentCli(projectId) === 'claude' });
+  },
   // The apps' logs and metrics, for the agent (agent-access.js; set up
   // further down, with the sources).
   appLogs: (projectId, o) => agentAccess.logs(projectId, o),
@@ -564,6 +572,11 @@ app.post('/api/projects/:id/agent-access/requests/:requestId', (req, res) => {
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
   }
+});
+
+app.delete('/api/projects/:id/memory-notice', (req, res) => {
+  memoryNotices.dismiss(req.params.id);
+  res.json({ ok: true });
 });
 
 // Custom domains for releases (app-domains.js): the ones this Loop may use,
@@ -1159,6 +1172,7 @@ app.get('/api/projects/:id/events', async (req, res) => {
   res.write(`event: files\ndata: ${JSON.stringify(tree ?? [])}\n\n`);
   if (isProjectStale(req.params.id)) res.write(`event: stale\ndata: ${JSON.stringify({ stale: true })}\n\n`);
   res.write(`event: agent-busy\ndata: ${JSON.stringify({ busy: isAgentBusy(req.params.id) })}\n\n`);
+  res.write(`event: memory\ndata: ${JSON.stringify({ notice: memoryNotices.get(req.params.id) })}\n\n`);
   const waiting = agentAccess.pendingFor(req.params.id);
   if (waiting.length) res.write(`event: agent-permission\ndata: ${JSON.stringify({ pending: waiting })}\n\n`);
 
@@ -1185,10 +1199,19 @@ async function getOrCreateSession(projectId, type, repoPath) {
   if (existing?.alive) return existing;
   if (existing) sessions.delete(key);
 
-  // After the idle reaper stopped this agent, pick its conversation back up.
+  // The previous sandbox was killed at its memory limit: the agent's
+  // conversation goes on in the new one, and everyone is told.
+  const outOfMemory = await runtime.sessionOutOfMemory(projectId, type).catch(() => null);
+  if (outOfMemory && type === 'agent') markAgentResume(projectId);
+  // After that, or after the idle reaper stopped this agent, pick its
+  // conversation back up.
   const resume = type === 'agent' ? takeAgentResume(projectId) : null;
-  const spec = sessionSpec(type, projectId, runtime.capabilities(), { resume });
+  const spec = sessionSpec(type, projectId, runtime.capabilities(), { resume, outOfMemory: !!outOfMemory });
   if (!spec) return null;
+  if (outOfMemory) {
+    console.log(`[memory] ${projectId}/${type}: the sandbox was killed at its memory limit; starting a new one`);
+    memoryNotices.sandbox(projectId, { session: type, ...outOfMemory, resumed: !!resume });
+  }
 
   const { terminalMode } = getConfig();
   const cwd = process.env.HOME || '/home/poduser';
@@ -1196,7 +1219,10 @@ async function getOrCreateSession(projectId, type, repoPath) {
   // inside this terminal, if it isn't cached yet.
   let command, image;
   try {
-    ({ command, image } = await runtime.sessionCommand({ projectId, type, repoPath, spec }));
+    ({ command, image } = await runtime.sessionCommand({
+      projectId, type, repoPath, spec,
+      notice: outOfMemory ? 'The previous sandbox ran out of memory, so this is a new one. Files in /project are intact.' : '',
+    }));
   } catch (err) {
     console.error(`Failed to prepare session for ${projectId}/${type}:`, err.message);
     return null;

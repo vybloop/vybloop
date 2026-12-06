@@ -21,6 +21,8 @@
 //                                           open that view for the user (nothing in it comes back)
 //   POST /sandbox-api/v1/git-credential     { host, owner } -> { username, password } | {}
 //   POST /sandbox-api/v1/workspace-changed  { git: bool }   something under /project changed
+//   POST /sandbox-api/v1/memory-kill        { session, name, processes, bytes, used, limit }
+//                                           the memory guard stopped a program (sandbox/loop-memory.cjs)
 //   POST /sandbox-api/v1/app-logs           { kind, q, range, before } -> the apps' log history
 //                                           (agent-access.js: the release's only once the user allows it)
 //   POST /sandbox-api/v1/app-metrics        { what, range, name, type, kind } -> resource and app metrics
@@ -78,9 +80,10 @@ export function verifyToken(key, token) {
 //   showView(projectId, { what, kind, range, q, name, caption })   throws with .status 400
 //   getCredential(projectId, { host, owner }) -> { username, password } | null
 //   onWorkspaceChanged(projectId, { git })
+//   onMemoryKill(projectId, { session: agent | shell, name, processes, bytes, used, limit })
 //   appLogs(projectId, body), appMetrics(projectId, body)   optional; errors
 //                                               with .status are answered with it
-export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView, getCredential, onWorkspaceChanged, appLogs, appMetrics }) {
+export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView, getCredential, onWorkspaceChanged, onMemoryKill, appLogs, appMetrics }) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -145,6 +148,14 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView,
 
   router.post('/workspace-changed', json, safe(async (req, res) => {
     await onWorkspaceChanged(req.sandboxProject, { git: !!req.body?.git });
+    res.status(204).end();
+  }));
+
+  router.post('/memory-kill', json, safe(async (req, res) => {
+    const b = req.body || {};
+    const n = k => (Number.isFinite(b[k]) && b[k] >= 0 ? b[k] : 0);
+    const name = String(b.name || '').replace(/[^\x20-\x7e]/g, '').slice(0, 60) || 'a program';
+    await onMemoryKill?.(req.sandboxProject, { session: b.session === 'shell' ? 'shell' : 'agent', name, processes: n('processes'), bytes: n('bytes'), used: n('used'), limit: n('limit') });
     res.status(204).end();
   }));
 
