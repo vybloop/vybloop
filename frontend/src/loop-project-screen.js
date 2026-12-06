@@ -12,7 +12,7 @@ import './loop-setup-page.js';
 import './loop-agent-access.js';
 import { PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './project-views.js';
 import {
-  iconArrowLeft, iconStop, iconRefresh,
+  iconArrowLeft, iconPlay, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
   iconBranch, iconChevron, iconPencil, iconSend, iconMore, iconPlus, iconTrash, iconClose
 } from './icons.js';
@@ -877,7 +877,8 @@ class LoopProjectScreen extends LitElement {
     .shown pre { margin: 0; font: 12px/1.6 var(--font-mono); color: var(--fg-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 
     /* Dev and the release, in the top bar (on a phone, the project tab) */
-    .envs { display: flex; flex-wrap: wrap; gap: 8px; }
+    .envs { display: flex; gap: 8px; }
+    .sidebar-top .envs { flex-wrap: wrap; }
     .env { display: flex; align-items: stretch; height: 34px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2); overflow: hidden; font-size: 13px; }
     .env button, .env a {
       display: flex; align-items: center; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--fg-1);
@@ -886,14 +887,27 @@ class LoopProjectScreen extends LitElement {
     .env > :first-child { border-left: 0; gap: 7px; padding-left: 12px; }
     .env button:hover:not(:disabled), .env a:hover { background: var(--bg-3); color: var(--fg-0); }
     .env b { font-weight: 600; color: var(--fg-0); }
-    .env .go { color: var(--accent); font-weight: 600; }
+    .env .go, .env .go:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); }
+    .env .go:hover { filter: brightness(1.08); }
+    .env .icon { justify-content: center; width: 36px; padding: 0; }
+    .env .icon svg { width: 15px; height: 15px; }
+    .env .icon:disabled { opacity: 0.5; cursor: default; }
+    .env a svg { width: 12px; height: 12px; color: var(--fg-3); }
     .env .stale { color: var(--warn); }
     .env-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: none; }
     .env-dot.on { background: var(--add); }
     .env-dot.busy { background: var(--warn); animation: pulseDot 2s ease-in-out infinite; color: var(--warn); }
     .env-dot.bad { background: var(--del); }
+    /* The name gives way first, so the controls stay on one line */
+    .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+    .crumbs > * { flex: none; }
+    .crumbs > .crumb-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-1); font-size: 13px; font-weight: 500; }
     .repo-slot { display: contents; }
     @media (max-width: 1320px) { .repo-slot { display: none; } }
+    @media (min-width: 769px) and (max-width: 960px) {
+      .crumb-back span, .env .fine { display: none; }
+      .crumbs .ws-chip-name { max-width: 90px; }
+    }
 
     .audio-preview {
       display: flex;
@@ -3669,32 +3683,33 @@ class LoopProjectScreen extends LitElement {
       </main>`;
   }
 
-  // Dev and the release: their state, opening them, run/stop and deploy.
+  // Dev and the release. Dev's state opens the app when it's up, otherwise its
+  // logs; the release's opens the Release page, which links to the app.
   _renderEnvs() {
     if (!this.project?.hasCompose) return '';
-    const url = ports => { const p = ports?.find(x => x.url || x.hostPort); return p && this._appUrl(p); };
     const starting = this._running && !this._ports.length;
+    const up = this._running || this._stopping;
     const [dot, state] = this._stopping ? ['busy', 'stopping…'] : this._buildError ? ['bad', 'failed'] : starting ? ['busy', 'starting…'] : this._running ? ['on', 'running'] : ['', 'stopped'];
-    const devUrl = this._running && !this._stopping && url(this._ports);
+    const port = this._ports.find(p => p.url || p.hostPort);
+    const devUrl = port && this._appUrl(port);
     const r = this._release;
     const deploying = r?.deploying != null;
     const live = r?.live != null;
     const [relDot, relState] = deploying ? ['busy', 'deploying…'] : !live ? ['', r ? 'not live' : '']
       : r.state === 'running' ? ['on', 'live'] : [r.state === 'crashing' || r.state === 'failed' ? 'bad' : 'busy', r.state];
-    const relUrl = live && r.state === 'running' && url(r.ports);
+    const dev = html`<span class="env-dot ${dot}"></span><b>Dev</b> <span class=${dot === 'on' ? 'fine' : ''}>${state}</span>`;
     return html`
       <div class="envs">
         <div class="env">
-          <button title=${this._buildError || "Dev's logs"} @click=${() => this._openLogs('dev')}><span class="env-dot ${dot}"></span><b>Dev</b> ${state}</button>
-          ${devUrl ? html`<a href=${devUrl} target="_blank" rel="noopener noreferrer" title=${devUrl}>Open</a>` : ''}
-          ${this._running && !this._stopping ? html`<button class=${this._stale ? 'stale' : ''} title=${this._stale ? 'Files changed: restart to apply' : ''} @click=${this._restartRun}>Restart</button>` : ''}
-          <button class=${this._running ? '' : 'go'} ?disabled=${this._stopping} @click=${this._toggleRun}>${this._running || this._stopping ? 'Stop' : 'Run'}</button>
+          ${devUrl && dot === 'on'
+            ? html`<a href=${devUrl} target="_blank" rel="noopener noreferrer" title=${`Open ${devUrl}`}>${dev}${iconExternal}</a>`
+            : html`<button title=${this._buildError || "Dev's logs"} @click=${() => this._openLogs('dev')}>${dev}</button>`}
+          ${this._running && !this._stopping ? html`<button class="icon ${this._stale ? 'stale' : ''}" aria-label="Restart dev" title=${this._stale ? 'Files changed: restart to apply' : 'Restart dev'} @click=${this._restartRun}>${iconRefresh}</button>` : ''}
+          <button class="icon ${up ? '' : 'go'}" aria-label=${up ? 'Stop dev' : 'Run dev'} title=${up ? 'Stop dev' : 'Run dev'} ?disabled=${this._stopping} @click=${this._toggleRun}>${up ? iconStop : iconPlay}</button>
         </div>
         ${this._canDeploy ? html`
           <div class="env">
-            <button title="Release" @click=${() => this._setMode('release')}><span class="env-dot ${relDot}"></span><b>Release${deploying ? ` ${r.deploying}` : live ? ` ${r.live}` : ''}</b> ${relState}</button>
-            ${relUrl ? html`<a href=${relUrl} target="_blank" rel="noopener noreferrer" title=${relUrl}>Open</a>` : ''}
-            <button @click=${() => this._setMode('release')}>Deploy…</button>
+            <button title="Release" @click=${() => this._setMode('release')}><span class="env-dot ${relDot}"></span><b>Release${deploying ? ` ${r.deploying}` : live ? ` ${r.live}` : ''}</b> <span class=${relDot === 'on' ? 'fine' : ''}>${relState}</span></button>
           </div>` : ''}
       </div>`;
   }
@@ -5268,18 +5283,19 @@ class LoopProjectScreen extends LitElement {
     return html`
       ${this._narrow ? '' : html`
       <loop-top-bar .project=${this.project}>
-        <div slot="breadcrumb" style="display:flex;align-items:center;gap:6px;white-space:nowrap">
+        <div slot="breadcrumb" class="crumbs">
           <button
             style="background:none;border:none;color:var(--fg-3);cursor:pointer;font-size:13px;font-family:var(--font-sans);display:flex;align-items:center;gap:5px;padding:0;transition:color 0.12s"
+            class="crumb-back" aria-label="Projects" title="Projects"
             @click=${this._back}
           >
             ${iconArrowLeft}
-            Projects
+            <span>Projects</span>
           </button>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--fg-3)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="m9 6 6 6-6 6"/>
           </svg>
-          <span style="color:var(--fg-1);font-size:13px;font-weight:500">${this.project.name}</span>
+          <span class="crumb-name" title=${this.project.name}>${this.project.name}</span>
           ${this._renderWorkstreamChip()}
           <span class="repo-slot">${this._renderRepoChip()}</span>
         </div>

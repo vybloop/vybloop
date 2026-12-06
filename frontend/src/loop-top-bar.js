@@ -47,6 +47,7 @@ class LoopTopBar extends LitElement {
       display: flex;
       align-items: center;
       gap: 12px;
+      min-width: 0;
     }
     .logo-area {
       display: flex;
@@ -63,14 +64,18 @@ class LoopTopBar extends LitElement {
       color: var(--fg-0);
       letter-spacing: -0.02em;
     }
+    @media (max-width: 960px) { .in-project .logo-text { display: none; } }
     .breadcrumb {
       display: flex;
       align-items: center;
       gap: 6px;
+      min-width: 0;
       font-size: 13px;
       color: var(--fg-2);
     }
     .right {
+      flex: none;
+      margin-left: 12px;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -391,7 +396,7 @@ class LoopTopBar extends LitElement {
 
   render() {
     return html`
-      <div class="topbar">
+      <div class="topbar ${this.project ? 'in-project' : ''}">
         <div class="left">
           <div class="logo-area">
             <div class="logo-svg">
