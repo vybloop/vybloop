@@ -89,8 +89,8 @@ test('app metrics: the catalog, targets and their limits, one metric per kind wi
     const ok = data => new Response(JSON.stringify({ status: 'success', data }));
     if (u.pathname.endsWith('/label/__name__/values')) return ok(['orders_total', 'queue_depth', 'up']);
     if (u.pathname.endsWith('/api/v1/query')) {
-      const val = q.startsWith('max by (kind) (up') ? 1 : q.includes('series_limit_samples_dropped') ? 12 : q.includes('scrape_series_limit') ? 1000 : q.includes('series_current') ? 996 : null;
-      return ok({ resultType: 'vector', result: val === null ? [] : [{ metric: { kind: 'release' }, value: [1, String(val)] }] });
+      const val = q.startsWith('max by (loop_kind) (up') ? 1 : q.includes('series_limit_samples_dropped') ? 12 : q.includes('scrape_series_limit') ? 1000 : q.includes('series_current') ? 996 : null;
+      return ok({ resultType: 'vector', result: val === null ? [] : [{ metric: { loop_kind: 'release' }, value: [1, String(val)] }] });
     }
     const series = (labels, v) => ({ metric: labels, values: [[1_699_999_200, String(v)]] });
     return ok({ resultType: 'matrix', result: [1, 2, 3, 4, 5, 6, 7].map(n => series({ route: `/r${n}` }, n)) });
@@ -99,17 +99,17 @@ test('app metrics: the catalog, targets and their limits, one metric per kind wi
   const a = await h.appMetrics('shop');
   assert.deepEqual(a.names, [{ name: 'orders_total', type: 'counter' }, { name: 'queue_depth', type: 'gauge' }]);
   assert.deepEqual(a.targets, [{ kind: 'release', up: true, series: 996, seriesLimit: 1000, dropped: 12, samples: null, sampleLimit: null }]);
-  assert.equal(calls[0].searchParams.get('match[]'), '{project="shop",kind=~"dev|release"}');
+  assert.equal(calls[0].searchParams.get('match[]'), '{loop_project="shop",loop_kind=~"dev|release"}');
 
   calls.length = 0;
   const m = await h.appMetric('shop', { name: 'orders_total', type: 'counter', kind: 'release', range: '1h' });
-  assert.equal(calls[0].searchParams.get('query'), 'sum without (instance, pod, node, job, project, kind) (rate(orders_total{project="shop",kind="release"}[120s]))');
+  assert.equal(calls[0].searchParams.get('query'), 'sum without (instance, job, loop_project, loop_kind) (rate(orders_total{loop_project="shop",loop_kind="release"}[120s]))');
   assert.deepEqual(m.series.map(s => s.label), ['route=/r7', 'route=/r6', 'route=/r5', 'route=/r4', 'route=/r3']);
   assert.equal(m.other.count, 2);
   assert.equal(m.other.values.find(v => v !== null), 3, '/r1 + /r2');
   const hist = await h.appMetric('shop', { name: 'req_seconds', type: 'histogram', kind: 'dev', range: '1h' });
   assert.deepEqual(hist.series.map(s => s.label), ['p50', 'p95', 'p99']);
-  assert.match(calls.at(-1).searchParams.get('query'), /^histogram_quantile\(0\.99, sum by \(le\) \(rate\(req_seconds_bucket\{project="shop",kind="dev"\}\[120s\]\)\)\)$/);
+  assert.match(calls.at(-1).searchParams.get('query'), /^histogram_quantile\(0\.99, sum by \(le\) \(rate\(req_seconds_bucket\{loop_project="shop",loop_kind="dev"\}\[120s\]\)\)\)$/);
   for (const bad of [{ name: 'x}or{y', type: 'gauge', kind: 'dev' }, { name: 'x', type: 'sum', kind: 'dev' }, { name: 'x', type: 'gauge', kind: 'agent' }]) {
     await assert.rejects(h.appMetric('shop', bad), e => e.status === 400);
   }

@@ -23,10 +23,12 @@
 // produce them; anything else that serves them works the same.
 //
 // App metrics (the dialog's second tab): whatever else the API holds with
-// `project` and `kind` (dev or release), e.g. scraped from stack pods that
-// carry Prometheus scrape annotations (compose.js). Names starting with
-// loop_ or scrape_, and `up`, aren't listed. The scraper's own per-target
-// series, where present (up, scrape_series_current,
+// `loop_project` and `loop_kind` (dev or release), e.g. scraped from stack
+// pods that carry Prometheus scrape annotations (compose.js). The labels are
+// prefixed so that an app's own `project` or `kind` keeps its name; the
+// scraper's `job` and `instance` are left out of the series shown. Names
+// starting with loop_ or scrape_, and `up`, aren't listed. The scraper's own
+// per-target series, where present (up, scrape_series_current,
 // scrape_series_limit_samples_dropped, scrape_samples_scraped,
 // scrape_samples_limit), say whether collection works.
 import { readFileSync } from 'fs';
@@ -96,10 +98,10 @@ export function createResourceHistory({ url, tokenFile = '', fetch: doFetch = fe
   async function range(query, opts) {
     return new Map((await rangeSeries(query, opts)).map(r => [r.metric.kind ?? '', r.values]));
   }
-  // kind -> value, for an instant query grouped by kind.
-  async function instant(query) {
+  // kind -> value, for an instant query grouped by `key`.
+  async function instant(query, key = 'kind') {
     const data = await get('query', { query });
-    return new Map((data?.result ?? []).map(r => [r.metric?.kind ?? '', Number(r.value?.[1])]));
+    return new Map((data?.result ?? []).map(r => [r.metric?.[key] ?? '', Number(r.value?.[1])]));
   }
 
   function window(rangeName) {
@@ -152,9 +154,9 @@ export function createResourceHistory({ url, tokenFile = '', fetch: doFetch = fe
     // up, series, seriesLimit, dropped, samples, sampleLimit }] } (a target
     // field is null when the scraper doesn't report it).
     async appMetrics(id) {
-      const sel = `{project=${promString(id)},kind=~"dev|release"}`;
+      const sel = `{loop_project=${promString(id)},loop_kind=~"dev|release"}`;
       const t = Math.floor(now() / 1000);
-      const by = q => instant(`max by (kind) (${q})`);
+      const by = q => instant(`max by (loop_kind) (${q})`, 'loop_kind');
       const [names, up, series, seriesLimit, dropped, samples, sampleLimit] = await Promise.all([
         get('label/__name__/values', { 'match[]': sel, start: String(t - 7 * 86400), end: String(t) }),
         by(`up${sel}`), by(`scrape_series_current${sel}`), by(`scrape_series_limit${sel}`),
@@ -181,9 +183,9 @@ export function createResourceHistory({ url, tokenFile = '', fetch: doFetch = fe
       if (!['dev', 'release'].includes(kind)) throw bad('unknown kind');
       const opts = window(rangeName);
       const { start, step, points } = opts;
-      const sel = `{project=${promString(id)},kind=${promString(kind)}}`;
+      const sel = `{loop_project=${promString(id)},loop_kind=${promString(kind)}}`;
       const w = `[${Math.max(step, 120)}s]`;
-      const drop = 'instance, pod, node, job, project, kind';
+      const drop = 'instance, job, loop_project, loop_kind';
       let rows;
       if (type === 'histogram') {
         const qs = [['p50', 0.5], ['p95', 0.95], ['p99', 0.99]];
