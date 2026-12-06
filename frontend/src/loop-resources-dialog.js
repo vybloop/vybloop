@@ -170,8 +170,9 @@ class LoopResourcesDialog extends LitElement {
     return Math.max(0, Math.min(this._data.points - 1, i));
   }
 
-  // series: [{ key, label, color, values }]; stacked areas or lines.
-  _chart(id, series, unit, { stacked }) {
+  // series: [{ key, label, color, values, note? }]; stacked areas, stacked
+  // bars (counts per step) or lines. note(i): more for the tooltip.
+  _chart(id, series, unit, { stacked, bars = false }) {
     const d = this._data;
     const n = d.points;
     const covered = i => series.some(s => s.values[i] !== null);
@@ -183,7 +184,18 @@ class LoopResourcesDialog extends LitElement {
     const x = i => this._x(i);
     const segs = runs(n, covered);
     const marks = [];
-    if (stacked) {
+    if (bars) {
+      const w = Math.max(2, ((W - L - R) / Math.max(1, n - 1)) * 0.7);
+      for (let i = 0; i < n; i++) {
+        let base = 0;
+        for (const s of series) {
+          const v = s.values[i] ?? 0;
+          if (v <= 0) continue;
+          marks.push(svg`<rect x=${x(i) - w / 2} y=${y(base + v)} width=${w} height=${Math.max(1, y(base) - y(base + v) - (base > 0 ? 1 : 0))} fill=${s.color}></rect>`);
+          base += v;
+        }
+      }
+    } else if (stacked) {
       for (const [a, b] of segs) {
         const base = new Array(n).fill(0);
         for (const s of series) {
@@ -216,10 +228,11 @@ class LoopResourcesDialog extends LitElement {
     }
     // The axis in one unit and precision, from its largest label.
     const max = top / 1.1;
-    const axis = id === 'cpu' ? v => v.toFixed(max < 0.1 ? 3 : 2)
+    const axis = id === 'restarts' ? v => String(Math.round(v))
+      : id === 'cpu' ? v => v.toFixed(max < 0.1 ? 3 : 2)
       : id === 'mem' ? (max >= 1024 * MiB ? v => `${(v / 1024 / MiB).toFixed(1)} GiB` : v => `${Math.round(v / MiB)} MiB`)
       : (max >= 1e6 ? v => `${(v / 1e6).toFixed(1)} MB/s` : max >= 1e3 ? v => `${(v / 1e3).toFixed(1)} kB/s` : v => `${Math.round(v)} B/s`);
-    const grid = [0, 0.5, 1].map(f => {
+    const grid = (id === 'restarts' && max < 2 ? [0, 1] : [0, 0.5, 1]).map(f => {
       const v = max * f;
       return svg`<line x1=${L} x2=${W - R} y1=${y(v)} y2=${y(v)} stroke="var(--line-soft)"></line>
         <text x=${L - 6} y=${y(v) + 3.5} text-anchor="end" font-size="10" fill="var(--fg-3)" font-family="var(--font-mono)">${f === 0 ? '0' : axis(v)}</text>`;
@@ -235,9 +248,9 @@ class LoopResourcesDialog extends LitElement {
     const tip = h === null ? '' : html`
       <div class="tip" style=${left ? `right:${(((W - x(h)) / W) * 100 + 1.5).toFixed(1)}%` : `left:${((x(h) / W) * 100 + 1.5).toFixed(1)}%`}>
         <div class="when">${this._time(d.from + h * d.step)}</div>
-        ${[...series].reverse().map(s => html`<div class="line"><span><i style="background:${s.color}"></i>${s.label}</span><span class="v">${s.values[h] === null ? '—' : unit(s.values[h])}</span></div>`)}
+        ${[...series].reverse().map(s => html`<div class="line"><span><i style="background:${s.color}"></i>${s.label}</span><span class="v">${s.values[h] === null ? '—' : unit(s.values[h])}${s.note?.(h) ?? ''}</span></div>`)}
       </div>`;
-    const label = `${id === 'cpu' ? 'CPU' : id === 'mem' ? 'Memory' : 'Network'} over the last ${RANGES.find(r => r[0] === this._range)[1]}`;
+    const label = `${{ cpu: 'CPU', mem: 'Memory', net: 'Network', restarts: 'Restarts' }[id]} over the last ${RANGES.find(r => r[0] === this._range)[1]}`;
     return html`
       <div class="plot">
         <svg viewBox="0 0 ${W} ${H}" role="img" aria-label=${label}
@@ -255,20 +268,38 @@ class LoopResourcesDialog extends LitElement {
   }
 
   _summary(kinds) {
+    const sum = v => (v ?? []).reduce((a, b) => a + (b ?? 0), 0);
     const stats = v => {
       const xs = v.filter(x => x !== null);
       return xs.length ? { avg: xs.reduce((a, b) => a + b, 0) / xs.length, max: Math.max(...xs) } : null;
     };
     return html`
       <table>
-        <thead><tr><th>Kind</th><th class="num">CPU average</th><th class="num">CPU peak</th><th class="num">Memory average</th><th class="num">Memory peak</th></tr></thead>
+        <thead><tr><th>Kind</th><th class="num">CPU average</th><th class="num">CPU peak</th><th class="num">Memory average</th><th class="num">Memory peak</th><th class="num">Restarts</th><th class="num">Out of memory</th></tr></thead>
         <tbody>${kinds.map(k => {
           const c = stats(k.cpu), m = stats(k.mem);
           return html`<tr><td><i style="background:${KIND_COLOR[k.kind]}"></i>${KIND_LABEL[k.kind]}</td>
             <td class="num">${c ? fmt.cores(c.avg) : '—'}</td><td class="num">${c ? fmt.cores(c.max) : '—'}</td>
-            <td class="num">${m ? fmt.bytes(m.avg) : '—'}</td><td class="num">${m ? fmt.bytes(m.max) : '—'}</td></tr>`;
+            <td class="num">${m ? fmt.bytes(m.avg) : '—'}</td><td class="num">${m ? fmt.bytes(m.max) : '—'}</td>
+            <td class="num">${sum(k.restarts)}</td><td class="num">${sum(k.ooms)}</td></tr>`;
         })}</tbody>
       </table>`;
+  }
+
+  // Container restarts per step, stacked by kind; out-of-memory kills in
+  // the tooltip and the table. A line instead when there were none.
+  _restarts(d, span) {
+    const total = d.kinds.reduce((a, k) => a + (k.restarts ?? []).reduce((x, y) => x + (y ?? 0), 0), 0);
+    if (!total) return html`<div><div class="chart-head"><span class="chart-title">Restarts</span><span class="legend">No container restarted in the last ${span}.</span></div></div>`;
+    const series = d.kinds.map(k => ({
+      key: k.kind, label: KIND_LABEL[k.kind], color: KIND_COLOR[k.kind], values: k.restarts,
+      note: i => (k.ooms?.[i] ? ` (${k.ooms[i]} out of memory)` : ''),
+    }));
+    return html`
+      <div>
+        <div class="chart-head"><span class="chart-title">Restarts</span>${this._legend(series)}</div>
+        ${this._chart('restarts', series, v => String(Math.round(v)), { stacked: true, bars: true })}
+      </div>`;
   }
 
   _renderBody() {
@@ -300,6 +331,7 @@ class LoopResourcesDialog extends LitElement {
         <div class="chart-head"><span class="chart-title">Network</span>${this._legend(net)}</div>
         ${this._chart('net', net, fmt.rate, { stacked: false })}
       </div>
+      ${this._restarts(d, span)}
       ${this._summary(d.kinds)}
       <div class="fine">Averages per ${step === '1 hour' ? 'hour' : step}. ${d.since > d.from ? html`History starts at ${this._time(d.since)}.` : ''} CPU in cores; memory includes each sandbox's own overhead.</div>
     `;
@@ -318,7 +350,7 @@ class LoopResourcesDialog extends LitElement {
             <button class="icon-btn" title="Refresh" ?disabled=${this._loading} @click=${() => this._load()}>${iconRefresh}</button>
             <button class="icon-btn" title="Close" @click=${this._close}>${iconClose}</button>
           </div>
-          <div class="hint">What ${name}'s agent, shell, dev server and release use over time. Hover a chart for the numbers.</div>
+          <div class="hint">What ${name}'s agent, shell, dev server and release use over time, and when their containers restarted. Hover a chart for the numbers.</div>
           <div class="body">${this._renderBody()}</div>
         </div>
       </div>

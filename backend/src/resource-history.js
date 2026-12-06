@@ -12,6 +12,10 @@
 //   loop_memory_usage_bytes                   memory in use, bytes
 //   loop_network_receive_bytes_per_second     network in
 //   loop_network_transmit_bytes_per_second    network out
+//   loop_container_restarts                   container restarts since the
+//                                             previous sample (not a counter)
+//   loop_oom_kills                            of those, containers killed
+//                                             for running out of memory
 // with labels `project` (the project id, workstreams included) and `kind`
 // (agent, shell, dev, release: the pod's loop.project label and its kind,
 // from loop.kind/loop.session/loop.stack). Something like Prometheus
@@ -62,7 +66,7 @@ export function createResourceHistory({ url, tokenFile = '', fetch: doFetch = fe
   }
 
   return {
-    // { range, step, from, points, since, kinds: [{ kind, cpu, mem }], net: { rx, tx } }
+    // { range, step, from, points, since, kinds: [{ kind, cpu, mem, restarts, ooms }], net: { rx, tx } }
     // Times in ms. Arrays have one value per step, null where there was no
     // sample; `since` is the first step with any (null: none).
     async project(id, rangeName = '24h') {
@@ -77,15 +81,21 @@ export function createResourceHistory({ url, tokenFile = '', fetch: doFetch = fe
       const sel = `{project=${promString(id)}}`;
       const byKind = m => `sum by (kind) (avg_over_time(${m}${sel}[${step}s]))`;
       const total = m => `sum(avg_over_time(${m}${sel}[${step}s]))`;
-      const [cpu, mem, rx, tx] = await Promise.all([
+      const events = m => `sum by (kind) (sum_over_time(${m}${sel}[${step}s]))`;
+      const [cpu, mem, rx, tx, restarts, ooms] = await Promise.all([
         range(byKind('loop_cpu_usage_cores'), opts),
         range(byKind('loop_memory_usage_bytes'), opts),
         range(total('loop_network_receive_bytes_per_second'), opts),
         range(total('loop_network_transmit_bytes_per_second'), opts),
+        range(events('loop_container_restarts'), opts),
+        range(events('loop_oom_kills'), opts),
       ]);
       const empty = () => new Array(points).fill(null);
       const present = new Set([...cpu.keys(), ...mem.keys()]);
-      const kinds = KINDS.filter(k => present.has(k)).map(kind => ({ kind, cpu: cpu.get(kind) ?? empty(), mem: mem.get(kind) ?? empty() }));
+      const kinds = KINDS.filter(k => present.has(k)).map(kind => ({
+        kind, cpu: cpu.get(kind) ?? empty(), mem: mem.get(kind) ?? empty(),
+        restarts: restarts.get(kind) ?? empty(), ooms: ooms.get(kind) ?? empty(),
+      }));
       const net = { rx: [...rx.values()][0] ?? empty(), tx: [...tx.values()][0] ?? empty() };
       const any = i => kinds.some(k => k.cpu[i] !== null || k.mem[i] !== null);
       let first = null;

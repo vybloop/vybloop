@@ -29,12 +29,14 @@ test('a project\'s history: per kind, gaps as null, network totals, the token as
     const result = q.includes('cpu') ? [series({ kind: 'release' }, start, [[140, 0.25], [144, 0.5]]), series({ kind: 'agent' }, start, [[144, 1]]), series({ kind: 'buildkit' }, start, [[144, 9]])]
       : q.includes('memory') ? [series({ kind: 'release' }, start, [[144, 2 ** 20]])]
       : q.includes('receive') ? [series({}, start, [[144, 100]])]
+      : q.includes('restarts') ? [series({ kind: 'release' }, start, [[141, 3]])]
+      : q.includes('oom') ? [series({ kind: 'release' }, start, [[141, 1]])]
       : [];
     return { body: { status: 'success', data: { resultType: 'matrix', result } } };
   });
   const h = createResourceHistory({ url: 'http://m/base/', tokenFile: '/tok', fetch, readFile: () => 'tok-1\n', now: () => NOW });
   const r = await h.project('shop--feat', '24h');
-  assert.equal(fetch.calls.length, 4);
+  assert.equal(fetch.calls.length, 6);
   const u = fetch.calls[0].u;
   assert.equal(u.origin + u.pathname, 'http://m/base/api/v1/query_range');
   assert.equal(u.searchParams.get('query'), 'sum by (kind) (avg_over_time(loop_cpu_usage_cores{project="shop--feat"}[600s]))');
@@ -50,6 +52,10 @@ test('a project\'s history: per kind, gaps as null, network totals, the token as
   assert.equal(rel.mem[144], 2 ** 20);
   assert.equal(r.kinds[0].mem[144], null, 'no memory series: all null');
   assert.equal(r.net.rx[144], 100);
+  assert.equal(rel.restarts[141], 3);
+  assert.equal(rel.ooms[141], 1);
+  assert.equal(r.kinds[0].restarts[141], null);
+  assert.equal(fetch.calls[4].u.searchParams.get('query'), 'sum by (kind) (sum_over_time(loop_container_restarts{project="shop--feat"}[600s]))');
   assert.equal(r.net.tx.length, 145);
   assert.equal(r.since, r.from + 140 * 600_000);
 });

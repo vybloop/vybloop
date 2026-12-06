@@ -357,7 +357,7 @@ A release is a project's compose stack built from a **commit** and run apart fro
 
 ### Resource history — `backend/src/resource-history.js`, `loop-resources-dialog.js`
 
-With `LOOP_METRICS_URL` set, the top-bar menu on a project page has **Resources…**: the project's CPU and memory over the last 1 hour, 6 hours, 24 hours or 7 days, stacked per kind of pod (agent, shell, dev server, release), its network in and out, and a table of averages and peaks per kind. Loop collects and stores nothing for it: it asks a Prometheus-compatible API (`GET <url>/api/v1/query_range`, with `LOOP_METRICS_TOKEN_FILE` as bearer as for the GitHub broker) for averages over each step of the range (`avg_over_time`; steps of 1 min, 5 min, 10 min and 1 h) of these gauges:
+With `LOOP_METRICS_URL` set, the top-bar menu on a project page has **Resources…**: the project's CPU and memory over the last 1 hour, 6 hours, 24 hours or 7 days, stacked per kind of pod (agent, shell, dev server, release), its network in and out, its containers' restarts per step (with out-of-memory kills in the tooltip), and a table of averages, peaks, restarts and out-of-memory kills per kind. Loop collects and stores nothing for it: it asks a Prometheus-compatible API (`GET <url>/api/v1/query_range`, with `LOOP_METRICS_TOKEN_FILE` as bearer as for the GitHub broker) for averages over each step of the range (`avg_over_time`; steps of 1 min, 5 min, 10 min and 1 h) of these gauges:
 
 | Series | Unit |
 |---|---|
@@ -365,8 +365,10 @@ With `LOOP_METRICS_URL` set, the top-bar menu on a project page has **Resources�
 | `loop_memory_usage_bytes` | bytes in use |
 | `loop_network_receive_bytes_per_second` | network in |
 | `loop_network_transmit_bytes_per_second` | network out |
+| `loop_container_restarts` | container restarts since the previous sample (an event count, not a counter: Loop sums it per step) |
+| `loop_oom_kills` | of those, containers killed for running out of memory |
 
-each with `project` (the pod's `loop.project` label: the project id, workstreams included) and `kind` (`agent`, `shell`, `dev`, `release`, from `loop.kind`, `loop.session` and `loop.stack`). Whatever answers the API produces them, e.g. Prometheus recording rules over cAdvisor's container metrics joined with those pod labels; other kinds are ignored. Times with no sample are gaps in the charts, not zeros, and the dialog says when the history starts. `GET /api/projects/:id/resources` returns `{ enabled, range, step, from, points, since, kinds: [{ kind, cpu, mem }], net: { rx, tx } }` (times in ms, one value per step, `null` where there's none); the dialog refreshes it every minute while open.
+each with `project` (the pod's `loop.project` label: the project id, workstreams included) and `kind` (`agent`, `shell`, `dev`, `release`, from `loop.kind`, `loop.session` and `loop.stack`). Whatever answers the API produces them, e.g. Prometheus recording rules over cAdvisor's container metrics joined with those pod labels; other kinds are ignored. Times with no sample are gaps in the charts, not zeros, and the dialog says when the history starts. `GET /api/projects/:id/resources` returns `{ enabled, range, step, from, points, since, kinds: [{ kind, cpu, mem, restarts, ooms }], net: { rx, tx } }` (times in ms, one value per step, `null` where there's none); the dialog refreshes it every minute while open.
 
 ### Storage on a claim — `runtime/k8s/instance.js`
 
