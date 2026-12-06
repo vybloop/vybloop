@@ -1045,10 +1045,11 @@ if (config.gitName || config.gitEmail) applyGitAuthor(config.gitName, config.git
 
 // The settings, plus (read-only) whether published ports are bound on the
 // node (without that, a port range means nothing) and whether there's a
-// resource history to show (LOOP_METRICS_URL, resource-history.js).
+// resource history to show (LOOP_METRICS_URL, resource-history.js) and a
+// log history (LOOP_LOGS_URL, log-history.js).
 export function getConfig() {
   const { githubPat: _, ...rest } = config;
-  return { ...rest, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL };
+  return { ...rest, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL, logHistory: !!process.env.LOOP_LOGS_URL };
 }
 
 // The effective IANA zone for the sandbox containers. An empty/unset value

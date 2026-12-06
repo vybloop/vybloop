@@ -85,6 +85,7 @@ import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
 import { appDomains } from './app-domains.js';
 import { resourceHistoryFromEnv } from './resource-history.js';
+import { logHistoryFromEnv } from './log-history.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
@@ -486,6 +487,25 @@ historyRoute('/api/projects/:id/app-metrics', 'app-metrics', req => resourceHist
 historyRoute('/api/projects/:id/app-metrics/series', 'app-metrics', req => resourceHistory.appMetric(req.params.id, {
   name: String(req.query.name || ''), type: String(req.query.type || ''), kind: String(req.query.kind || ''), range: String(req.query.range || '24h'),
 }));
+
+// A project's log history (log-history.js): its dev server's and releases'
+// past output, searched. { enabled: false } without a log history service.
+const logHistory = logHistoryFromEnv();
+app.get('/api/projects/:id/log-history', async (req, res) => {
+  if (!logHistory) return res.json({ enabled: false });
+  if (!await getProject(req.params.id)) return res.status(404).json({ error: 'no such project' });
+  try {
+    const before = Number(req.query.before);
+    res.json({ enabled: true, ...await logHistory.search(req.params.id, {
+      kind: String(req.query.kind || ''), q: String(req.query.q || ''), range: String(req.query.range || '24h'),
+      before: Number.isFinite(before) && before > 0 ? before : undefined,
+    }) });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    console.error('[log-history]', err.message);
+    res.status(502).json({ error: 'The log history isn\'t available right now. Try again in a moment.' });
+  }
+});
 
 // Custom domains for releases (app-domains.js): the ones this Loop may use,
 // and attaching one to a project's release. { enabled: false } without a

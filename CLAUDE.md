@@ -79,10 +79,11 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `PATCH` | `/api/folders/:folderId` | Rename a folder. Body: `{ name }`. |
 | `DELETE` | `/api/folders/:folderId` | Delete a folder; its projects move back to the top level (never deleted). |
 | `GET` | `/api/templates` | List available project templates. |
-| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range) and `resourceHistory` (true with `LOOP_METRICS_URL`: the menu offers **Resources…**). |
+| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range) and `resourceHistory` (true with `LOOP_METRICS_URL`: the menu offers **Resources…**) and `logHistory` (true with `LOOP_LOGS_URL`: **Log history…**). |
 | `GET` | `/api/projects/:id/resources` | The project's resource history (see "Resource history"): `?range=1h\|6h\|24h\|7d` (default `24h`); `{ enabled: false }` without a metrics source. |
 | `GET` | `/api/projects/:id/app-metrics` | The project's own app metrics (see "Resource history"): `{ enabled, names: [{ name, type }], targets: [{ kind, up, series, seriesLimit, dropped, samples, sampleLimit }] }`. |
 | `GET` | `/api/projects/:id/app-metrics/series` | One app metric over time: `?name=&type=counter\|gauge\|histogram&kind=dev\|release&range=`; `{ series: [{ label, values }], other: { count, values } \| null, … }`. |
+| `GET` | `/api/projects/:id/log-history` | The project's past app output (see "Log history"): `?kind=dev\|release&q=&range=1h\|6h\|24h\|7d&before=<ms>`; `{ enabled, lines: [{ time, msg, kind, service }], more, notice?, off?, manageUrl? }`, newest first. |
 | `GET` | `/api/domains` | Custom domains for releases (see "Releases"): `{ enabled, manageUrl, limit, domains }`. |
 | `PUT` | `/api/domains/:name` | Attach a domain to a project's release. Body: `{ release }` (a project id, or `null` to detach). |
 | `GET` | `/api/session` | `{ user: { name, email } \| null, signOutUrl, accountUrl }`: the login token's `name`/`email` claims (`user` is null without a login check) and the account menu's links (`LOOP_AUTH_SIGNOUT_URL`, `LOOP_AUTH_ACCOUNT_URL`). |
@@ -341,6 +342,8 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_DOMAINS_TOKEN_FILE` | — | With the domains service: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_METRICS_URL` | — | A Prometheus-compatible query API with Loop's usage series, for the Resources dialog (see "Resource history"). |
 | `LOOP_METRICS_TOKEN_FILE` | — | With the metrics API: a file whose contents are sent as a bearer token on every call, read each time. |
+| `LOOP_LOGS_URL` | — | A log history service holding the apps' past output, for the Log history dialog (see "Log history"). |
+| `LOOP_LOGS_TOKEN_FILE` | — | With the log history service: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
 Settings in `.env` reach Loop through the `loop-env` Secret, which `install.sh` writes (not `dev.sh`).
@@ -373,6 +376,10 @@ With `LOOP_METRICS_URL` set, the top-bar menu on a project page has **Resources�
 each with `project` (the pod's `loop.project` label: the project id, workstreams included) and `kind` (`agent`, `shell`, `dev`, `release`, from `loop.kind`, `loop.session` and `loop.stack`). Whatever answers the API produces them, e.g. Prometheus recording rules over cAdvisor's container metrics joined with those pod labels; other kinds are ignored. Times with no sample are gaps in the charts, not zeros, and the dialog says when the history starts. `GET /api/projects/:id/resources` returns `{ enabled, range, step, from, points, since, kinds: [{ kind, cpu, mem, restarts, ooms }], net: { rx, tx } }` (times in ms, one value per step, `null` where there's none); the dialog refreshes it every minute while open.
 
 The dialog's **App metrics** tab charts the apps' own metrics: anything else the API holds for the project with `kind` `dev` or `release` (e.g. scraped from stack pods that carry the scrape annotations above). Names starting with `loop_` or `scrape_`, and `up`, aren't listed. Names are typed by suffix: `_bucket` makes a histogram (shown as 50th, 95th and 99th percentiles; its `_sum`/`_count` aren't listed), `_total`/`_count`/`_sum` a counter (shown per second), anything else a gauge (averaged per step); `_seconds` and `_bytes` set the unit. One kind at a time; the five largest series by average, the rest summed as Other. The scraper's own per-target series, where present (`up`, `scrape_series_current`, `scrape_series_limit`, `scrape_series_limit_samples_dropped`, `scrape_samples_scraped`, `scrape_samples_limit`, all with `project` and `kind`), become a status line: collecting, failing, or over a limit. With nothing collected the tab shows the compose labels to add.
+
+### Log history — `backend/src/log-history.js`, `loop-log-history-dialog.js`
+
+With `LOOP_LOGS_URL` set, **Log history…** (the top-bar menu on a project page, a **History…** button on the Logs tab, **Search history…** in the release dialog) searches the project's dev server's and releases' past output: dev server, release or both; the last 1 hour to 7 days; a case-insensitive text filter; newest first, 200 lines at a time with **Load older**. Loop collects and stores nothing for it: something that reads the stack and release pods' container logs keeps them, and answers `GET <url>/search?project=&kind=&q=&start=&end=&limit=` (times in ms; `kind` absent means both) with `{ lines: [{ time, msg, kind, service }], more }` newest first, optionally with `notice` (a sentence the dialog shows, e.g. that lines were dropped), `off: true` (it keeps nothing for this Loop) and `manageUrl` (an http(s) link where that's changed). `LOOP_LOGS_TOKEN_FILE` is sent as bearer, as for the GitHub broker. A 400 or 429 answer's `error` is shown as is; anything else is "not available right now". The live Logs tab and release logs are unchanged.
 
 ### Storage on a claim — `runtime/k8s/instance.js`
 

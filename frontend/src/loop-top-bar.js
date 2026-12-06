@@ -3,6 +3,7 @@ import { iconMenu } from './icons.js';
 import './loop-volumes-dialog.js';
 import './loop-stack-dialog.js';
 import './loop-resources-dialog.js';
+import './loop-log-history-dialog.js';
 import './loop-sandbox-dialog.js';
 import './loop-settings-dialog.js';
 
@@ -28,6 +29,7 @@ class LoopTopBar extends LitElement {
     _sandboxBusy: { state: true },
     _volumesOpen: { state: true },
     _resourcesOpen: { state: true },
+    _logHistoryOpen: { state: true },
     _stackOpen: { state: true },
     _sandboxToolsOpen: { state: true },
   };
@@ -256,6 +258,7 @@ class LoopTopBar extends LitElement {
     this._sandboxBusy = '';
     this._volumesOpen = false;
     this._resourcesOpen = false;
+    this._logHistoryOpen = false;
     this._stackOpen = false;
     this._sandboxToolsOpen = false;
     // Optimistic per-project pick, so the switch flips immediately instead of
@@ -494,6 +497,12 @@ class LoopTopBar extends LitElement {
                     @click=${() => { this._menuOpen = false; this._resourcesOpen = true; }}
                   >Resources…</button>
                 ` : ''}
+                ${this.project && this._config.logHistory ? html`
+                  <button
+                    class="menu-item"
+                    @click=${() => { this._menuOpen = false; this._logHistoryOpen = true; }}
+                  >Log history…</button>
+                ` : ''}
                 ${this.project?.hasCompose ? html`
                   <button
                     class="menu-item"
@@ -556,6 +565,12 @@ class LoopTopBar extends LitElement {
           .project=${this.project}
           @close=${() => { this._resourcesOpen = false; }}
         ></loop-resources-dialog>
+      ` : ''}
+      ${this._logHistoryOpen && this.project ? html`
+        <loop-log-history-dialog
+          .project=${this.project}
+          @close=${() => { this._logHistoryOpen = false; }}
+        ></loop-log-history-dialog>
       ` : ''}
       ${this._stackOpen && this.project ? html`
         <loop-stack-dialog

@@ -1,6 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { iconClose, iconRefresh, iconExternal } from './icons.js';
 import { classifyHostname, zoneOf } from './domain-hostname.js';
+import { logHistoryEnabled } from './loop-log-history-dialog.js';
 
 // "Releases" dialog, opened from the project sidebar. A release is the
 // project's compose stack built from a commit and run apart from Run/Stop
@@ -17,6 +18,8 @@ class LoopReleaseDialog extends LitElement {
     _busy: { state: true },
     _logs: { state: true },
     _showLogs: { state: true },
+    _logHistory: { state: true },
+    _logHistoryOpen: { state: true },
     _env: { state: true },
     _envSaved: { state: true },
     _access: { state: true },
@@ -148,6 +151,7 @@ class LoopReleaseDialog extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    logHistoryEnabled().then(on => { this._logHistory = on; });
     this._onKeyDown = (e) => { if (e.key === 'Escape') this._close(); };
     document.addEventListener('keydown', this._onKeyDown);
     this._load();
@@ -464,6 +468,7 @@ class LoopReleaseDialog extends LitElement {
         <div class="row">
           <button class="btn" @click=${() => this._loadLogs()}>Refresh</button>
           <button class="btn" @click=${() => { this._showLogs = false; }}>Hide</button>
+          ${this._logHistory ? html`<button class="btn" @click=${() => { this._logHistoryOpen = true; }}>Search history…</button>` : ''}
         </div>
         ${this._logs ? html`
           <div class="muted" style="margin-top:8px">Last deploy</div>
@@ -472,7 +477,13 @@ class LoopReleaseDialog extends LitElement {
           <pre>${this._logs.app?.length ? this._logs.app.join('\n') : '(not running)'}</pre>
         ` : html`<div class="muted">Loading…</div>`}
       ` : html`
-        <button class="btn" @click=${() => { this._showLogs = true; this._loadLogs(); }}>Show logs</button>`}
+        <div class="row">
+          <button class="btn" @click=${() => { this._showLogs = true; this._loadLogs(); }}>Show logs</button>
+          ${this._logHistory ? html`<button class="btn" @click=${() => { this._logHistoryOpen = true; }}>Search history…</button>` : ''}
+        </div>`}
+      ${this._logHistoryOpen ? html`
+        <loop-log-history-dialog .project=${this.project} kind="release" @close=${() => { this._logHistoryOpen = false; }}></loop-log-history-dialog>
+      ` : ''}
     `;
   }
 

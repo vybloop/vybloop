@@ -6,6 +6,7 @@ import DOMPurify from 'dompurify';
 import './loop-top-bar.js';
 import './loop-status-bar.js';
 import './loop-release-dialog.js';
+import { logHistoryEnabled } from './loop-log-history-dialog.js';
 import {
   iconArrowLeft, iconPlay, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
@@ -124,6 +125,8 @@ class LoopProjectScreen extends LitElement {
     _dialog: { state: true },
     _ports: { state: true },
     _logEmpty: { state: true },
+    _logHistory: { state: true },
+    _logHistoryOpen: { state: true },
     _dragOverFiles: { state: true },
     _dropTargetDir: { state: true },
     _draggingPath: { state: true },
@@ -1611,6 +1614,7 @@ class LoopProjectScreen extends LitElement {
       transition: background 0.1s;
     }
     .log-scroll-btn:hover { background: var(--bg-2); }
+    .log-history-btn { top: 10px; bottom: auto; right: 22px; }
 
     .md-toolbar {
       display: flex;
@@ -2067,6 +2071,7 @@ class LoopProjectScreen extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    logHistoryEnabled().then(on => { this._logHistory = on; });
     this._mq.addEventListener('change', this._mqHandler);
     this._visibilityHandler = () => {
       if (document.visibilityState === 'visible') {
@@ -5420,6 +5425,12 @@ class LoopProjectScreen extends LitElement {
         }
         ${!this._logAutoScroll && !this._logEmpty ? html`
           <button class="log-scroll-btn" @click=${this._scrollLogsToBottom}>↓ Follow</button>
+        ` : ''}
+        ${this._logHistory ? html`
+          <button class="log-scroll-btn log-history-btn" title="Search this project's dev server and release output from the last 7 days" @click=${() => { this._logHistoryOpen = true; }}>History…</button>
+        ` : ''}
+        ${this._logHistoryOpen ? html`
+          <loop-log-history-dialog .project=${this.project} kind="dev" @close=${() => { this._logHistoryOpen = false; }}></loop-log-history-dialog>
         ` : ''}
       </div>
     `;
