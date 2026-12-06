@@ -1,7 +1,7 @@
 import { LitElement, html, svg, css } from 'lit';
 import { iconClose, iconRefresh } from './icons.js';
 
-// "Resources" dialog, opened from the top-bar menu on a project page when
+// "Metrics" dialog (resources and app metrics), opened from the top-bar menu on a project page when
 // this Loop has a resource history (GET /api/config: resourceHistory). Two
 // tabs: the project's CPU, memory and network over time, per kind of pod
 // (GET /api/projects/:id/resources), and its apps' own metrics
@@ -544,9 +544,9 @@ class LoopResourcesDialog extends LitElement {
     const name = this.project?.workstream ? `${this.project.parentId} · ${this.project.workstream}` : this.project?.name ?? '';
     return html`
       <div class="overlay" @click=${(e) => e.target === e.currentTarget && this._close()}>
-        <div class="box" role="dialog" aria-label="Resources">
+        <div class="box" role="dialog" aria-label="Metrics">
           <div class="head">
-            <span class="title">Resources</span>
+            <span class="title">Metrics</span>
             <div class="segmented" role="group" aria-label="Time range">
               ${RANGES.map(([r, label]) => html`<button class="seg-btn ${r === this._range ? 'active' : ''}" title=${`The last ${label}`} aria-pressed=${r === this._range} @click=${() => this._setRange(r)}>${r}</button>`)}
             </div>

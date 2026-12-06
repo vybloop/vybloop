@@ -476,7 +476,7 @@ app.put('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
 }));
 
 // A project's CPU, memory and network over time, and its apps' own metrics
-// (resource-history.js), for the Resources dialog. { enabled: false }
+// (resource-history.js), for the Metrics dialog. { enabled: false }
 // without a metrics source.
 const resourceHistory = resourceHistoryFromEnv();
 const historyRoute = (path, tag, answer) => app.get(path, async (req, res) => {

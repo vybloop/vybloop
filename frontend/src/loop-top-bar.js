@@ -495,7 +495,7 @@ class LoopTopBar extends LitElement {
                   <button
                     class="menu-item"
                     @click=${() => { this._menuOpen = false; this._resourcesOpen = true; }}
-                  >Resources…</button>
+                  >Metrics…</button>
                 ` : ''}
                 ${this.project && this._config.logHistory ? html`
                   <button

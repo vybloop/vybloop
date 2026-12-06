@@ -79,7 +79,7 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `PATCH` | `/api/folders/:folderId` | Rename a folder. Body: `{ name }`. |
 | `DELETE` | `/api/folders/:folderId` | Delete a folder; its projects move back to the top level (never deleted). |
 | `GET` | `/api/templates` | List available project templates. |
-| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range) and `resourceHistory` (true with `LOOP_METRICS_URL`: the menu offers **Resources…**) and `logHistory` (true with `LOOP_LOGS_URL`: **Log history…**). |
+| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range) and `resourceHistory` (true with `LOOP_METRICS_URL`: the menu offers **Metrics…**) and `logHistory` (true with `LOOP_LOGS_URL`: **Log history…**). |
 | `GET` | `/api/projects/:id/resources` | The project's resource history (see "Resource history"): `?range=1h\|6h\|24h\|7d` (default `24h`); `{ enabled: false }` without a metrics source. |
 | `GET` | `/api/projects/:id/app-metrics` | The project's own app metrics (see "Resource history"): `{ enabled, names: [{ name, type }], targets: [{ kind, up, series, seriesLimit, dropped, samples, sampleLimit }] }`. |
 | `GET` | `/api/projects/:id/app-metrics/series` | One app metric over time: `?name=&type=counter\|gauge\|histogram&kind=dev\|release&range=`; `{ series: [{ label, values }], other: { count, values } \| null, … }`. |
@@ -342,7 +342,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_GITHUB_BROKER_TOKEN_FILE` | — | With the broker: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_DOMAINS_URL` | — | Custom domains for releases from this service (see "Releases"). |
 | `LOOP_DOMAINS_TOKEN_FILE` | — | With the domains service: a file whose contents are sent as a bearer token on every call, read each time. |
-| `LOOP_METRICS_URL` | — | A Prometheus-compatible query API with Loop's usage series, for the Resources dialog (see "Resource history"). |
+| `LOOP_METRICS_URL` | — | A Prometheus-compatible query API with Loop's usage series, for the Metrics dialog (see "Resource history"). |
 | `LOOP_METRICS_TOKEN_FILE` | — | With the metrics API: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_LOGS_URL` | — | A log history service holding the apps' past output, for the Log history dialog (see "Log history"). |
 | `LOOP_LOGS_TOKEN_FILE` | — | With the log history service: a file whose contents are sent as a bearer token on every call, read each time. |
@@ -364,7 +364,7 @@ A release is a project's compose stack built from a **commit** and run apart fro
 
 ### Resource history — `backend/src/resource-history.js`, `loop-resources-dialog.js`
 
-With `LOOP_METRICS_URL` set, the top-bar menu on a project page has **Resources…**: the project's CPU and memory over the last 1 hour, 6 hours, 24 hours or 7 days, stacked per kind of pod (agent, shell, dev server, release), its network in and out, its containers' restarts per step (with out-of-memory kills in the tooltip), and a table of averages, peaks, restarts and out-of-memory kills per kind. Loop collects and stores nothing for it: it asks a Prometheus-compatible API (`GET <url>/api/v1/query_range`, with `LOOP_METRICS_TOKEN_FILE` as bearer as for the GitHub broker) for averages over each step of the range (`avg_over_time`; steps of 1 min, 5 min, 10 min and 1 h) of these gauges:
+With `LOOP_METRICS_URL` set, the top-bar menu on a project page has **Metrics…**, whose **Resources** tab shows the project's CPU and memory over the last 1 hour, 6 hours, 24 hours or 7 days, stacked per kind of pod (agent, shell, dev server, release), its network in and out, its containers' restarts per step (with out-of-memory kills in the tooltip), and a table of averages, peaks, restarts and out-of-memory kills per kind. Loop collects and stores nothing for it: it asks a Prometheus-compatible API (`GET <url>/api/v1/query_range`, with `LOOP_METRICS_TOKEN_FILE` as bearer as for the GitHub broker) for averages over each step of the range (`avg_over_time`; steps of 1 min, 5 min, 10 min and 1 h) of these gauges:
 
 | Series | Unit |
 |---|---|

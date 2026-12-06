@@ -1,4 +1,4 @@
-// A project's resource history (the Resources dialog): CPU, memory and
+// A project's resource history (the Metrics dialog): CPU, memory and
 // network over time, per kind of pod, from a Prometheus-compatible query API.
 // Loop doesn't collect or store any of it; whatever answers the API does.
 //
