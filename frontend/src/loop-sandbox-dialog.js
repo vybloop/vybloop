@@ -46,6 +46,7 @@ class LoopSandboxDialog extends LitElement {
       width: 640px;
       max-width: calc(100vw - 32px);
       max-height: calc(100vh - 64px);
+      max-height: calc(100dvh - 64px);
       display: flex;
       flex-direction: column;
       box-shadow: 0 8px 32px oklch(0 0 0 / 0.4);

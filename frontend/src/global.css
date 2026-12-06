@@ -53,4 +53,7 @@ html, body {
 loop-app {
   display: block;
   height: 100vh;
+  /* On phones 100vh is the height without the browser's bars, so the page
+     would reach under them; dvh is what's visible now. */
+  height: 100dvh;
 }

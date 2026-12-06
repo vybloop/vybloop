@@ -16,6 +16,7 @@ class LoopApp extends LitElement {
       display: flex;
       flex-direction: column;
       height: 100vh;
+      height: 100dvh; /* see global.css */
       background: var(--bg-0);
       color: var(--fg-0);
       font-family: var(--font-sans);
