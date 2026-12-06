@@ -224,6 +224,24 @@ class LoopSettingsDialog extends LitElement {
       color: var(--fg-3);
       margin-left: 6px;
     }
+    .gh-note {
+      display: block;
+      font-size: 11px;
+      color: var(--fg-3);
+      white-space: normal;
+    }
+    .gh-remove {
+      font-size: 12px;
+      font-family: var(--font-sans);
+      color: var(--fg-2);
+      background: transparent;
+      border: none;
+      padding: 2px 4px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .gh-remove:hover:not(:disabled) { color: var(--del); }
+    .gh-remove:disabled { opacity: 0.5; cursor: default; }
     .link {
       font-size: 12px;
       color: var(--accent);
@@ -319,6 +337,27 @@ class LoopSettingsDialog extends LitElement {
     };
   }
 
+  // Broker mode: this Loop stops using the account (it stays installed on
+  // GitHub).
+  async _removeInstallation(inst) {
+    if (!confirm(`Remove ${inst.account} from this Loop? Its repositories can't be cloned or pushed from here until you connect it again. The app stays installed on GitHub.`)) return;
+    this._error = '';
+    this._removing = inst.id;
+    this.requestUpdate();
+    try {
+      const res = await fetch(`/api/config/github/installations/${encodeURIComponent(inst.id)}`, { method: 'DELETE' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      this.github = body;
+      this.dispatchEvent(new CustomEvent('github-changed', { detail: this.github }));
+    } catch (err) {
+      this._error = `Couldn't remove ${inst.account}: ${err.message}`;
+    } finally {
+      this._removing = null;
+      this.requestUpdate();
+    }
+  }
+
   async _savePat(e) {
     const val = e.target.value;
     if (!val) return;
@@ -375,8 +414,9 @@ class LoopSettingsDialog extends LitElement {
         ${accounts.length ? accounts.map(inst => html`
           <div class="gh-row">
             <span class="gh-avatar ${inst.type === 'Organization' ? 'org' : ''}">${(inst.account || '?')[0].toUpperCase()}</span>
-            <span class="gh-name">${inst.account}<span class="gh-kind">${inst.type === 'Organization' ? 'Organization' : 'Personal'}</span></span>
+            <span class="gh-name">${inst.account}<span class="gh-kind">${inst.type === 'Organization' ? 'Organization' : 'Personal'}</span>${inst.note ? html`<span class="gh-note">${inst.note}</span>` : ''}</span>
             ${inst.manageUrl ? html`<a class="link" href=${inst.manageUrl} target="_blank" rel="noopener">Manage access ↗</a>` : ''}
+            ${inst.removable ? html`<button class="gh-remove" ?disabled=${this._removing === inst.id} title=${`Stop using ${inst.account} in this Loop`} @click=${() => this._removeInstallation(inst)}>${this._removing === inst.id ? 'Removing…' : 'Remove'}</button>` : ''}
           </div>
         `) : html`<div class="hint">Connect GitHub to clone private repositories, push, and create new ones.</div>`}
         ${addUrl ? html`

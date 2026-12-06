@@ -145,6 +145,13 @@ function manageUrlFor(install) {
     : `https://github.com/settings/installations/${install.id}`;
 }
 
+// Broker mode: stop using one of the broker's installations (one it lists as
+// removable). Throws a user-facing error otherwise.
+export async function removeGithubInstallation(id) {
+  if (!broker) throw Object.assign(new Error('GitHub accounts are managed on GitHub here.'), { status: 400 });
+  if (!await broker.removeInstallation(id)) throw Object.assign(new Error('That account isn\'t connected to this Loop.'), { status: 404 });
+}
+
 export async function getGithubStatus() {
   const installUrl = `https://github.com/apps/${APP_SLUG}/installations/new`;
   const pat = { configured: !!patValue(), fromEnv: patFromEnv() };

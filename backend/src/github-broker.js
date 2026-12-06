@@ -10,9 +10,16 @@
 //
 // The broker's API:
 //   GET  <url>/installations
-//        200 { installUrl, connectUrl?, installations: [{ id, account, type, manageUrl, canCreateRepos }] }
+//        200 { installUrl, connectUrl?, installations: [{ id, account, type, manageUrl, canCreateRepos, removable?, note? }] }
 //            connectUrl: where a user links (or re-links) their own GitHub
 //            account, for installations made elsewhere or lapsed access
+//            manageUrl: may be null (no settings page this user can open)
+//            removable: this Loop may stop using it (DELETE below)
+//            note: a short line on what this Loop can use there, for the user
+//   DELETE <url>/installations/<id>
+//        204                        this Loop no longer uses that installation
+//                                   (it stays installed on GitHub)
+//        404                        not one of this Loop's
 //   POST <url>/token   { "owner": "<account login>" }
 //        200 { token, expiresAt }   an installation token for that account
 //        404                        no installation for that account
@@ -57,6 +64,16 @@ export function createBroker({ url, tokenFile = '', fetch: doFetch = fetch, read
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) return { error: data.error || `GitHub broker: create repository (${resp.status})` };
       return { url: data.url, htmlUrl: data.htmlUrl };
+    },
+
+    // Stop using an installation (one the list says is removable). True if
+    // it was this Loop's.
+    async removeInstallation(id) {
+      const resp = await doFetch(`${url}/installations/${encodeURIComponent(id)}`, { method: 'DELETE', headers: headers() });
+      if (resp.status === 404) return false;
+      if (!resp.ok) throw new Error(`GitHub broker: remove installation (${resp.status})`);
+      tokens.clear(); // which account it was is the broker's to say
+      return true;
     },
 
     // An installation token for the account, or null if the broker has none.

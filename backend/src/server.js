@@ -78,7 +78,7 @@ import {
   deleteSharedFile, clearSharedFiles, sharedImageMime,
 } from './shared-files.js';
 import { startCredentialBroker } from './git-credential-broker.js';
-import { getGithubStatus, createRepo, listRepos, listRepoTargets, getCredentialForOwner } from './git-auth.js';
+import { getGithubStatus, createRepo, listRepos, listRepoTargets, getCredentialForOwner, removeGithubInstallation } from './git-auth.js';
 import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
 import { authSettings, createAuth, sessionInfo } from './auth.js';
 import { installSandboxClient } from './sandbox-client.js';
@@ -1026,6 +1026,17 @@ app.get('/api/session', (req, res) => {
 // installations, or PAT fallback ("pat"/"none") mode.
 app.get('/api/config/github', async (req, res) => {
   res.json(await getGithubStatus());
+});
+
+// Broker mode: stop using an installation the broker lists as removable;
+// answers the new status.
+app.delete('/api/config/github/installations/:id', async (req, res) => {
+  try {
+    await removeGithubInstallation(req.params.id);
+    res.json(await getGithubStatus());
+  } catch (err) {
+    res.status(err.status || 502).json({ error: err.status ? err.message : 'GitHub isn\'t reachable right now. Try again in a moment.' });
+  }
 });
 
 // Set the PAT (only meaningful in PAT/none mode; ignored when a GitHub App is configured).

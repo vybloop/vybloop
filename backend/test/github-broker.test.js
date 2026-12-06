@@ -73,3 +73,20 @@ test('repository creation goes to the broker; its refusal is the user\'s message
   assert.deepEqual(JSON.parse(fetch.calls[0].body), { name: 'x', private: true, owner: 'me' });
   assert.deepEqual(await b.createRepo({ name: 'x', owner: 'org' }), { error: 'Not allowed there' });
 });
+
+test('removing an installation: DELETE to the broker; not this Loop\'s is false; cached tokens forgotten', async () => {
+  let gone = false;
+  const fetch = fakeFetch((url, opts) => {
+    if (url === 'http://broker/installations/7' && opts.method === 'DELETE') return gone ? { status: 404 } : (gone = true, { status: 204 });
+    if (url === 'http://broker/installations/8' && opts.method === 'DELETE') return { status: 500 };
+    if (url === 'http://broker/token') return gone ? { status: 404 } : { status: 200, body: { token: 'ghs_x', expiresAt: new Date(Date.now() + 3600_000).toISOString() } };
+    return { status: 500 };
+  });
+  const b = createBroker({ url: 'http://broker', fetch });
+  assert.equal(await b.token('acme'), 'ghs_x');
+  assert.equal(await b.removeInstallation(7), true);
+  assert.equal(fetch.calls.at(-1).method, 'DELETE');
+  assert.equal(await b.token('acme'), null, 'not the cached token');
+  assert.equal(await b.removeInstallation(7), false);
+  await assert.rejects(b.removeInstallation(8), /remove installation \(500\)/);
+});
