@@ -2,9 +2,10 @@ import { LitElement, html, svg, css } from 'lit';
 import { iconClose, iconRefresh } from './icons.js';
 
 // "Resources" dialog, opened from the top-bar menu on a project page when
-// this Loop has a resource history (GET /api/config: resourceHistory). The
-// project's CPU, memory and network over time, per kind of pod, from
-// GET /api/projects/:id/resources (backend/src/resource-history.js).
+// this Loop has a resource history (GET /api/config: resourceHistory). Two
+// tabs: the project's CPU, memory and network over time, per kind of pod
+// (GET /api/projects/:id/resources), and its apps' own metrics
+// (GET /api/projects/:id/app-metrics[/series]; backend/src/resource-history.js).
 
 const RANGES = [['1h', '1 hour'], ['6h', '6 hours'], ['24h', '24 hours'], ['7d', '7 days']];
 const KIND_LABEL = { agent: 'Agent', shell: 'Shell', dev: 'Dev server', release: 'Release' };
@@ -13,13 +14,31 @@ const KIND_LABEL = { agent: 'Agent', shell: 'Shell', dev: 'Dev server', release:
 // contrast) on the dialog's surface, --bg-1.
 const KIND_COLOR = { agent: '#338ced', shell: '#e76624', dev: '#00a888', release: '#d28e05' };
 const NET_COLOR = { rx: '#338ced', tx: '#e76624' };
+// App metric series, in this order (the same validated set), and the rest.
+const SERIES_COLOR = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'];
+const OTHER_COLOR = '#6E6862';
 
 const MiB = 2 ** 20;
 export const fmt = {
   cores: v => `${v.toFixed(v < 0.1 ? 3 : 2)} cores`,
   bytes: v => (v >= 1024 * MiB ? `${(v / 1024 / MiB).toFixed(1)} GiB` : v >= MiB ? `${Math.round(v / MiB)} MiB` : `${Math.round(v / 1024)} KiB`),
   rate: v => (v >= 1e6 ? `${(v / 1e6).toFixed(1)} MB/s` : v >= 1e3 ? `${(v / 1e3).toFixed(1)} kB/s` : `${Math.round(v)} B/s`),
+  num: v => {
+    const a = Math.abs(v);
+    return a >= 1e9 ? `${(v / 1e9).toPrecision(3)}G` : a >= 1e6 ? `${(v / 1e6).toPrecision(3)}M` : a >= 1e4 ? `${(v / 1e3).toPrecision(3)}k`
+      : a === 0 ? '0' : a >= 100 ? String(Math.round(v)) : String(Number(v.toPrecision(3)));
+  },
+  seconds: v => (v === 0 ? '0' : v < 1e-3 ? `${(v * 1e6).toPrecision(3)} µs` : v < 1 ? `${(v * 1e3).toPrecision(3)} ms` : `${v.toPrecision(3)} s`),
 };
+
+// How to show an app metric's values, from its name (Prometheus naming:
+// _seconds, _bytes) and type (counters and histograms as rates).
+export function metricUnit(name, type) {
+  if (type === 'histogram') return /_seconds$/.test(name) ? fmt.seconds : fmt.num;
+  const f = /_seconds(_total)?$/.test(name) ? fmt.seconds : /_bytes(_total)?$/.test(name) ? fmt.bytes : fmt.num;
+  return type === 'counter' ? v => `${f(v)}/s` : f;
+}
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 // Chart geometry (viewBox units; the SVG scales to the dialog's width).
 const W = 680, H = 150, L = 64, R = 8, T = 8, B = 22;
@@ -42,8 +61,14 @@ class LoopResourcesDialog extends LitElement {
     _data: { state: true },
     _loading: { state: true },
     _error: { state: true },
-    // { chart: 'cpu' | 'mem' | 'net', i } while the pointer is over a chart.
+    // { chart: 'cpu' | 'mem' | 'net' | 'restarts' | 'app', i } while the
+    // pointer is over a chart.
     _hover: { state: true },
+    _tab: { state: true }, // resources | app
+    _app: { state: true }, // { enabled, names, targets }
+    _metric: { state: true }, // { name, type }
+    _kind: { state: true }, // release | dev
+    _series: { state: true },
   };
 
   static styles = css`
@@ -58,7 +83,7 @@ class LoopResourcesDialog extends LitElement {
     }
     .head { display: flex; align-items: center; gap: 8px; padding: 16px 16px 4px 20px; }
     .title { flex: 1; font-size: 14px; font-weight: 600; color: var(--fg-0); }
-    .hint { padding: 0 20px 12px; font-size: 12px; color: var(--fg-3); line-height: 1.5; border-bottom: 1px solid var(--line-soft); }
+    .hint { padding: 0 20px 8px; font-size: 12px; color: var(--fg-3); line-height: 1.5; }
     .icon-btn {
       display: flex; align-items: center; justify-content: center; width: 28px; height: 28px;
       border-radius: var(--radius-sm); border: none; background: transparent; color: var(--fg-2); cursor: pointer;
@@ -98,6 +123,27 @@ class LoopResourcesDialog extends LitElement {
     th.num, td.num { text-align: right; font-family: var(--font-mono); }
     td i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 7px; }
     .fine { font-size: 11px; color: var(--fg-3); line-height: 1.5; }
+    .tabs { display: flex; gap: 2px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); }
+    .tab {
+      padding: 8px 10px; font-size: 12px; font-family: var(--font-sans); border: none; background: transparent;
+      color: var(--fg-3); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
+    }
+    .tab.active { color: var(--fg-0); border-bottom-color: var(--accent, var(--fg-1)); }
+    .tab:hover { color: var(--fg-1); }
+    .pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    select {
+      flex: 1; min-width: 220px; padding: 5px 8px; font-size: 12px; font-family: var(--font-mono);
+      background: var(--bg-2); color: var(--fg-0); border: 1px solid var(--line); border-radius: var(--radius-sm);
+    }
+    .status { font-size: 12px; color: var(--fg-2); line-height: 1.6; }
+    .status b { font-weight: 500; color: var(--fg-1); }
+    .status .warn { color: var(--warn, #d28e05); }
+    pre {
+      margin: 8px 0 0; padding: 10px 12px; background: var(--bg-2); border-radius: var(--radius-sm);
+      font-family: var(--font-mono); font-size: 11.5px; color: var(--fg-1); text-align: left; line-height: 1.5;
+    }
+    .setup { font-size: 12px; color: var(--fg-2); line-height: 1.6; max-width: 560px; }
+    td.label { font-family: var(--font-mono); font-size: 11.5px; word-break: break-all; }
   `;
 
   constructor() {
@@ -108,6 +154,12 @@ class LoopResourcesDialog extends LitElement {
     this._loading = false;
     this._error = '';
     this._hover = null;
+    this._tab = 'resources';
+    this._app = null;
+    this._appError = '';
+    this._metric = null;
+    this._kind = 'release';
+    this._series = null;
     this._onKeyDown = (e) => { if (e.key === 'Escape') this._close(); };
   }
 
@@ -115,7 +167,7 @@ class LoopResourcesDialog extends LitElement {
     super.connectedCallback();
     document.addEventListener('keydown', this._onKeyDown);
     this._load();
-    this._timer = setInterval(() => this._load(), 60_000);
+    this._timer = setInterval(() => (this._tab === 'app' ? this._loadApp() : this._load()), 60_000);
   }
 
   disconnectedCallback() {
@@ -146,8 +198,84 @@ class LoopResourcesDialog extends LitElement {
     if (r === this._range) return;
     this._range = r;
     this._data = null;
+    this._series = null;
     this._hover = null;
-    this._load();
+    if (this._tab === 'app') this._loadSeries(); else this._load();
+  }
+
+  _setTab(t) {
+    if (t === this._tab) return;
+    this._tab = t;
+    this._hover = null;
+    if (t === 'app') this._loadApp(); else this._load();
+  }
+
+  async _get(path) {
+    const res = await fetch(`/api/projects/${encodeURIComponent(this.project.id)}/${path}`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    return body;
+  }
+
+  // The metric list and collection status, then the chosen metric's chart.
+  async _loadApp() {
+    if (!this.project) return;
+    this._loading = true;
+    try {
+      const app = await this._get('app-metrics');
+      this._app = app;
+      this._appError = '';
+      const kinds = this._appKinds();
+      if (kinds.length && !kinds.includes(this._kind)) this._kind = kinds[0];
+      if (!this._metric || !app.names?.some(n => n.name === this._metric.name)) this._metric = app.names?.[0] ?? null;
+    } catch (err) {
+      this._appError = err.message;
+    } finally {
+      this._loading = false;
+    }
+    await this._loadSeries();
+  }
+
+  _appKinds() {
+    const t = (this._app?.targets ?? []).map(x => x.kind);
+    return t.length ? t : ['release', 'dev'];
+  }
+
+  async _loadSeries() {
+    const m = this._metric;
+    if (!m || !this._app?.enabled) { this._series = null; return; }
+    const want = `${m.name}|${this._kind}|${this._range}`;
+    this._loading = true;
+    try {
+      const q = new URLSearchParams({ name: m.name, type: m.type, kind: this._kind, range: this._range });
+      const body = await this._get(`app-metrics/series?${q}`);
+      if (want !== `${this._metric?.name}|${this._kind}|${this._range}`) return; // changed meanwhile
+      this._series = body;
+      this._appError = '';
+    } catch (err) {
+      this._appError = err.message;
+    } finally {
+      this._loading = false;
+    }
+  }
+
+  _pickMetric(name) {
+    this._metric = this._app.names.find(n => n.name === name) ?? null;
+    this._series = null;
+    this._hover = null;
+    this._loadSeries();
+  }
+
+  _pickKind(kind) {
+    if (kind === this._kind) return;
+    this._kind = kind;
+    this._series = null;
+    this._hover = null;
+    this._loadSeries();
+  }
+
+  _refresh() {
+    if (this._tab === 'app') this._loadApp(); else this._load();
   }
 
   _close() {
@@ -161,19 +289,20 @@ class LoopResourcesDialog extends LitElement {
       : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
-  // x for step i; the pointer's step for an event over the SVG.
-  _x(i) { return L + (i / Math.max(1, this._data.points - 1)) * (W - L - R); }
-  _indexAt(e) {
+  // x for step i of n; the pointer's step for an event over the SVG.
+  _x(i, n) { return L + (i / Math.max(1, n - 1)) * (W - L - R); }
+  _indexAt(e, n) {
     const r = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - r.left) / r.width) * W;
-    const i = Math.round(((x - L) / (W - L - R)) * (this._data.points - 1));
-    return Math.max(0, Math.min(this._data.points - 1, i));
+    const i = Math.round(((x - L) / (W - L - R)) * (n - 1));
+    return Math.max(0, Math.min(n - 1, i));
   }
 
   // series: [{ key, label, color, values, note? }]; stacked areas, stacked
   // bars (counts per step) or lines. note(i): more for the tooltip.
-  _chart(id, series, unit, { stacked, bars = false }) {
-    const d = this._data;
+  // data: { from, step, points } (default: the resources answer).
+  _chart(id, series, unit, { stacked, bars = false, data = this._data, title = '' }) {
+    const d = data;
     const n = d.points;
     const covered = i => series.some(s => s.values[i] !== null);
     const totals = Array.from({ length: n }, (_, i) => (stacked
@@ -181,7 +310,7 @@ class LoopResourcesDialog extends LitElement {
       : Math.max(0, ...series.map(s => s.values[i] ?? 0))));
     const top = Math.max(...totals, 0) * 1.1 || 1;
     const y = v => T + (1 - v / top) * (H - T - B);
-    const x = i => this._x(i);
+    const x = i => this._x(i, n);
     const segs = runs(n, covered);
     const marks = [];
     if (bars) {
@@ -229,6 +358,7 @@ class LoopResourcesDialog extends LitElement {
     // The axis in one unit and precision, from its largest label.
     const max = top / 1.1;
     const axis = id === 'restarts' ? v => String(Math.round(v))
+      : id === 'app' ? unit
       : id === 'cpu' ? v => v.toFixed(max < 0.1 ? 3 : 2)
       : id === 'mem' ? (max >= 1024 * MiB ? v => `${(v / 1024 / MiB).toFixed(1)} GiB` : v => `${Math.round(v / MiB)} MiB`)
       : (max >= 1e6 ? v => `${(v / 1e6).toFixed(1)} MB/s` : max >= 1e3 ? v => `${(v / 1e3).toFixed(1)} kB/s` : v => `${Math.round(v)} B/s`);
@@ -250,11 +380,11 @@ class LoopResourcesDialog extends LitElement {
         <div class="when">${this._time(d.from + h * d.step)}</div>
         ${[...series].reverse().map(s => html`<div class="line"><span><i style="background:${s.color}"></i>${s.label}</span><span class="v">${s.values[h] === null ? '—' : unit(s.values[h])}${s.note?.(h) ?? ''}</span></div>`)}
       </div>`;
-    const label = `${{ cpu: 'CPU', mem: 'Memory', net: 'Network', restarts: 'Restarts' }[id]} over the last ${RANGES.find(r => r[0] === this._range)[1]}`;
+    const label = `${title || { cpu: 'CPU', mem: 'Memory', net: 'Network', restarts: 'Restarts' }[id]} over the last ${RANGES.find(r => r[0] === this._range)[1]}`;
     return html`
       <div class="plot">
         <svg viewBox="0 0 ${W} ${H}" role="img" aria-label=${label}
-          @pointermove=${e => { this._hover = { chart: id, i: this._indexAt(e) }; }}
+          @pointermove=${e => { this._hover = { chart: id, i: this._indexAt(e, n) }; }}
           @pointerleave=${() => { this._hover = null; }}>
           ${grid}${marks}${ticks}${cross}
           <rect x=${L} y=${T} width=${W - L - R} height=${H - T - B} fill="transparent"></rect>
@@ -337,6 +467,79 @@ class LoopResourcesDialog extends LitElement {
     `;
   }
 
+  // The app metrics tab: how collection is going, a metric picker, its chart
+  // and a table; how to turn it on when nothing is collected.
+  _renderApp() {
+    const a = this._app;
+    if (this._appError && !a) return html`<div class="error">${this._appError}</div>`;
+    if (!a) return html`<div class="empty">Loading…</div>`;
+    if (!a.enabled) return html`<div class="empty">This Loop doesn't keep a resource history.</div>`;
+    const span = RANGES.find(r => r[0] === this._range)[1];
+    const status = a.targets.map(t => {
+      const who = KIND_LABEL[t.kind];
+      if (!t.up) {
+        const over = t.samples !== null && t.sampleLimit && t.samples > t.sampleLimit;
+        return html`<div><b>${who}:</b> <span class="warn">the last collection failed</span>${over
+          ? html`: it returned ${plural(t.samples, 'sample')}, over the limit of ${t.sampleLimit.toLocaleString()} per scrape, so none were kept.`
+          : '. Check that the app serves Prometheus metrics on the port and path its labels name.'}</div>`;
+      }
+      return html`<div><b>${who}:</b> collected${t.series !== null ? html`, ${plural(t.series, 'series', 'series')}${t.seriesLimit ? ` of the ${t.seriesLimit.toLocaleString()} allowed` : ''}` : ''}.${t.dropped
+        ? html` <span class="warn">New series over the limit are being dropped (${plural(t.dropped, 'sample')} at the last scrape): use fewer distinct label values.</span>` : ''}</div>`;
+    });
+    if (!a.targets.length && !a.names.length) {
+      return html`<div class="setup">
+        Nothing is collected from this project's apps yet. To chart an app's own metrics, serve them in the Prometheus format and label its service in the compose file:
+        <pre>services:
+  web:
+    labels:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "9100"   # where the metrics are served
+      prometheus.io/path: /metrics # optional</pre>
+        <p>Then restart the dev server or deploy a release. One service per stack; keep label values few (no user ids or URLs with ids as labels).</p>
+      </div>`;
+    }
+    const s = this._series;
+    const m = this._metric;
+    const kinds = this._appKinds();
+    const unit = m ? metricUnit(m.name, m.type) : fmt.num;
+    let body = html`<div class="empty">${m ? 'Loading…' : `No metrics from the ${KIND_LABEL[this._kind].toLowerCase()} in the last 7 days.`}</div>`;
+    if (s && m) {
+      const series = s.series.map((x, i) => ({ key: x.label, label: x.label, color: SERIES_COLOR[i], values: x.values }));
+      if (s.other) series.push({ key: '__other', label: `Other (${plural(s.other.count, 'series', 'series')})`, color: OTHER_COLOR, values: s.other.values });
+      const stats = v => { const xs = v.filter(x => x !== null); return xs.length ? { avg: xs.reduce((p, q) => p + q, 0) / xs.length, max: Math.max(...xs), last: xs.at(-1) } : null; };
+      const any = series.some(x => x.values.some(v => v !== null));
+      const what = m.type === 'counter' ? 'per second' : m.type === 'histogram' ? '50th, 95th and 99th percentiles' : 'average per step';
+      body = !any ? html`<div class="empty">No samples of ${m.name} from the ${KIND_LABEL[this._kind].toLowerCase()} in the last ${span}.</div>` : html`
+        <div>
+          <div class="chart-head"><span class="chart-title">${m.name}</span><span class="legend">${what}</span></div>
+          ${series.length > 1 ? html`<div style="margin-bottom:6px">${this._legend(series)}</div>` : ''}
+          ${this._chart('app', series, unit, { stacked: false, data: s, title: m.name })}
+        </div>
+        <table>
+          <thead><tr><th>${m.type === 'histogram' ? 'Percentile' : 'Series'}</th><th class="num">Average</th><th class="num">Peak</th><th class="num">Latest</th></tr></thead>
+          <tbody>${series.map(x => {
+            const st = stats(x.values);
+            return html`<tr><td class="label"><i style="background:${x.color}"></i>${x.label}</td>
+              <td class="num">${st ? unit(st.avg) : '—'}</td><td class="num">${st ? unit(st.max) : '—'}</td><td class="num">${st ? unit(st.last) : '—'}</td></tr>`;
+          })}</tbody>
+        </table>`;
+    }
+    return html`
+      ${this._appError ? html`<div class="error" style="padding:0">${this._appError}</div>` : ''}
+      ${status.length ? html`<div class="status">${status}</div>` : ''}
+      <div class="pick">
+        <select aria-label="Metric" @change=${e => this._pickMetric(e.target.value)}>
+          ${a.names.map(n => html`<option value=${n.name} ?selected=${n.name === m?.name}>${n.name}${n.type === 'histogram' ? ' (histogram)' : ''}</option>`)}
+        </select>
+        ${kinds.length > 1 ? html`<div class="segmented" role="group" aria-label="Which app">
+          ${kinds.map(k => html`<button class="seg-btn ${k === this._kind ? 'active' : ''}" aria-pressed=${k === this._kind} @click=${() => this._pickKind(k)}>${KIND_LABEL[k]}</button>`)}
+        </div>` : ''}
+      </div>
+      ${body}
+      <div class="fine">From the app's own Prometheus metrics. Counters are shown per second, histograms as percentiles; the five largest series are drawn and the rest summed as Other.</div>
+    `;
+  }
+
   render() {
     const name = this.project?.workstream ? `${this.project.parentId} · ${this.project.workstream}` : this.project?.name ?? '';
     return html`
@@ -347,11 +550,17 @@ class LoopResourcesDialog extends LitElement {
             <div class="segmented" role="group" aria-label="Time range">
               ${RANGES.map(([r, label]) => html`<button class="seg-btn ${r === this._range ? 'active' : ''}" title=${`The last ${label}`} aria-pressed=${r === this._range} @click=${() => this._setRange(r)}>${r}</button>`)}
             </div>
-            <button class="icon-btn" title="Refresh" ?disabled=${this._loading} @click=${() => this._load()}>${iconRefresh}</button>
+            <button class="icon-btn" title="Refresh" ?disabled=${this._loading} @click=${() => this._refresh()}>${iconRefresh}</button>
             <button class="icon-btn" title="Close" @click=${this._close}>${iconClose}</button>
           </div>
-          <div class="hint">What ${name}'s agent, shell, dev server and release use over time, and when their containers restarted. Hover a chart for the numbers.</div>
-          <div class="body">${this._renderBody()}</div>
+          <div class="hint">${this._tab === 'app'
+            ? html`What ${name}'s dev server and release report about themselves, from their own metrics. Hover a chart for the numbers.`
+            : html`What ${name}'s agent, shell, dev server and release use over time, and when their containers restarted. Hover a chart for the numbers.`}</div>
+          <div class="tabs" role="tablist">
+            <button class="tab ${this._tab === 'resources' ? 'active' : ''}" role="tab" aria-selected=${this._tab === 'resources'} @click=${() => this._setTab('resources')}>Resources</button>
+            <button class="tab ${this._tab === 'app' ? 'active' : ''}" role="tab" aria-selected=${this._tab === 'app'} @click=${() => this._setTab('app')}>App metrics</button>
+          </div>
+          <div class="body">${this._tab === 'app' ? this._renderApp() : this._renderBody()}</div>
         </div>
       </div>
     `;

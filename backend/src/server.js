@@ -466,20 +466,26 @@ app.put('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// A project's CPU, memory and network over time (resource-history.js), for
-// the Resources dialog. { enabled: false } without a metrics source.
+// A project's CPU, memory and network over time, and its apps' own metrics
+// (resource-history.js), for the Resources dialog. { enabled: false }
+// without a metrics source.
 const resourceHistory = resourceHistoryFromEnv();
-app.get('/api/projects/:id/resources', async (req, res) => {
+const historyRoute = (path, tag, answer) => app.get(path, async (req, res) => {
   if (!resourceHistory) return res.json({ enabled: false });
   if (!await getProject(req.params.id)) return res.status(404).json({ error: 'no such project' });
   try {
-    res.json({ enabled: true, ...await resourceHistory.project(req.params.id, String(req.query.range || '24h')) });
+    res.json({ enabled: true, ...await answer(req) });
   } catch (err) {
     if (err.status === 400) return res.status(400).json({ error: err.message });
-    console.error('[resources]', err.message);
+    console.error(`[${tag}]`, err.message);
     res.status(502).json({ error: 'The resource history isn\'t available right now. Try again in a moment.' });
   }
 });
+historyRoute('/api/projects/:id/resources', 'resources', req => resourceHistory.project(req.params.id, String(req.query.range || '24h')));
+historyRoute('/api/projects/:id/app-metrics', 'app-metrics', req => resourceHistory.appMetrics(req.params.id));
+historyRoute('/api/projects/:id/app-metrics/series', 'app-metrics', req => resourceHistory.appMetric(req.params.id, {
+  name: String(req.query.name || ''), type: String(req.query.type || ''), kind: String(req.query.kind || ''), range: String(req.query.range || '24h'),
+}));
 
 // Custom domains for releases (app-domains.js): the ones this Loop may use,
 // and attaching one to a project's release. { enabled: false } without a

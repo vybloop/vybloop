@@ -51,6 +51,31 @@ export const SEED_IMAGE = 'docker.io/library/busybox:1.37';
 
 export class TranslateError extends Error {}
 
+// Prometheus scrape annotations: a service's compose labels
+// `prometheus.io/scrape: "true"`, `prometheus.io/port` and, optionally,
+// `prometheus.io/path` (default /metrics) become the same annotations on the
+// stack's pod, where Kubernetes-aware scrapers look for them. One port per
+// pod (all services share its network), so the first service that asks for
+// it wins. Returns { annotations } or { warning }; null when the service
+// doesn't ask.
+export function scrapeAnnotations(service, labels) {
+  const map = Array.isArray(labels)
+    ? Object.fromEntries(labels.map(l => { const i = String(l).indexOf('='); return i < 0 ? [String(l), ''] : [l.slice(0, i), l.slice(i + 1)]; }))
+    : (labels || {});
+  const get = k => (map[k] == null ? '' : String(map[k]).trim());
+  if (get('prometheus.io/scrape').toLowerCase() !== 'true') return null;
+  const where = `service "${service}"`;
+  const port = get('prometheus.io/port');
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    return { warning: `${where}: prometheus.io/scrape needs prometheus.io/port (a port number), so its metrics aren't collected` };
+  }
+  const path = get('prometheus.io/path') || '/metrics';
+  if (!/^\/[A-Za-z0-9._~\/-]{0,200}$/.test(path)) {
+    return { warning: `${where}: prometheus.io/path must be a plain path such as /metrics, so its metrics aren't collected` };
+  }
+  return { annotations: { 'prometheus.io/scrape': 'true', 'prometheus.io/port': String(Number(port)), 'prometheus.io/path': path } };
+}
+
 const fail = (msg) => { throw new TranslateError(msg); };
 
 // DNS-1123 label from a compose service name (`my_service` → `my-service`).
@@ -229,12 +254,17 @@ export function translateStack(model, ctx) {
     return { name: volume.name, subPath };
   };
   const join = (a, b) => [a, b].filter(Boolean).join('/');
+  let scrape = null; // { service, annotations }
 
   for (const [service, s] of services) {
     const where = `service "${service}"`;
     for (const k of Object.keys(s)) {
       if (!SERVICE_KEYS.has(k) && !k.startsWith('x-')) fail(`${where}: "${k}" is not supported under k8s`);
     }
+    const sc = scrapeAnnotations(service, s.labels);
+    if (sc?.warning) warnings.push(sc.warning);
+    else if (sc && scrape) warnings.push(`${where}: only one service per stack can expose metrics to scrape; "${scrape.service}" already does, so these aren't collected`);
+    else if (sc) scrape = { service, annotations: sc.annotations };
     const cname = containerName(service);
     if (names.has(cname)) fail(`services "${names.get(cname)}" and "${service}" map to the same container name "${cname}"`);
     names.set(cname, service);
@@ -485,8 +515,9 @@ export function translateStack(model, ctx) {
       metadata: {
         name: ctx.podName || stackPodName(ctx.projectId),
         labels,
-        ...(ctx.annotations || namedVolumes.length ? {
+        ...(ctx.annotations || namedVolumes.length || scrape ? {
           annotations: {
+            ...scrape?.annotations,
             ...ctx.annotations,
             ...(namedVolumes.length ? { 'loop.volumes': JSON.stringify(namedVolumes) } : {}),
           },

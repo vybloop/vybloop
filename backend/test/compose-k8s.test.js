@@ -314,3 +314,23 @@ test('the configured RuntimeClass, unless the pod needs the GPU one', () => {
   const caps = { kvm: false, gpu: true, gpuCount: 1, userns: true };
   assert.equal(translateStack(model({ ml: gpu }), ctx({ caps, runtimeClass: 'gvisor' })).pod.spec.runtimeClassName, GPU_RUNTIME_CLASS);
 });
+
+test('Prometheus scrape labels become the pod\'s annotations; one service per stack', () => {
+  const { pod, warnings } = translateStack(model({
+    web: svc({ labels: { 'prometheus.io/scrape': 'true', 'prometheus.io/port': '9100' } }),
+    worker: svc({ labels: ['prometheus.io/scrape=true', 'prometheus.io/port=9200', 'prometheus.io/path=/stats'] }),
+    db: svc({ labels: { 'prometheus.io/scrape': 'true' } }),
+    other: svc({ labels: { 'com.example': 'x' } }),
+  }), ctx({ stack: 'release', annotations: { 'loop.release': '3' } }));
+  assert.deepEqual(pod.metadata.annotations, {
+    'prometheus.io/scrape': 'true', 'prometheus.io/port': '9100', 'prometheus.io/path': '/metrics', 'loop.release': '3',
+  });
+  assert.ok(warnings.some(w => /service "worker": only one service per stack/.test(w)));
+  assert.ok(warnings.some(w => /service "db": prometheus.io\/scrape needs prometheus.io\/port/.test(w)));
+  const one = translateStack(model({ worker: svc({ labels: ['prometheus.io/scrape=true', 'prometheus.io/port=9200', 'prometheus.io/path=/stats'] }) }), ctx());
+  assert.equal(one.pod.metadata.annotations['prometheus.io/path'], '/stats');
+  const bad = translateStack(model({ web: svc({ labels: { 'prometheus.io/scrape': 'true', 'prometheus.io/port': '9100', 'prometheus.io/path': 'http://x/' } }) }), ctx());
+  assert.equal(bad.pod.metadata.annotations, undefined);
+  assert.ok(bad.warnings.some(w => /plain path/.test(w)));
+  assert.equal(translateStack(model({ web: svc() }), ctx()).pod.metadata.annotations, undefined, 'none without the labels');
+});
