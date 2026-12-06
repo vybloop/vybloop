@@ -2,6 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { iconMenu } from './icons.js';
 import './loop-volumes-dialog.js';
 import './loop-stack-dialog.js';
+import './loop-resources-dialog.js';
 import './loop-sandbox-dialog.js';
 import './loop-settings-dialog.js';
 
@@ -26,6 +27,7 @@ class LoopTopBar extends LitElement {
     _menuOpen: { state: true },
     _sandboxBusy: { state: true },
     _volumesOpen: { state: true },
+    _resourcesOpen: { state: true },
     _stackOpen: { state: true },
     _sandboxToolsOpen: { state: true },
   };
@@ -253,6 +255,7 @@ class LoopTopBar extends LitElement {
     this._menuOpen = false;
     this._sandboxBusy = '';
     this._volumesOpen = false;
+    this._resourcesOpen = false;
     this._stackOpen = false;
     this._sandboxToolsOpen = false;
     // Optimistic per-project pick, so the switch flips immediately instead of
@@ -485,6 +488,12 @@ class LoopTopBar extends LitElement {
                   class="menu-item"
                   @click=${() => { this._menuOpen = false; this._volumesOpen = true; }}
                 >Manage volumes…</button>
+                ${this.project && this._config.resourceHistory ? html`
+                  <button
+                    class="menu-item"
+                    @click=${() => { this._menuOpen = false; this._resourcesOpen = true; }}
+                  >Resources…</button>
+                ` : ''}
                 ${this.project?.hasCompose ? html`
                   <button
                     class="menu-item"
@@ -541,6 +550,12 @@ class LoopTopBar extends LitElement {
           .projectId=${this.project?.id ?? null}
           @close=${() => { this._volumesOpen = false; }}
         ></loop-volumes-dialog>
+      ` : ''}
+      ${this._resourcesOpen && this.project ? html`
+        <loop-resources-dialog
+          .project=${this.project}
+          @close=${() => { this._resourcesOpen = false; }}
+        ></loop-resources-dialog>
       ` : ''}
       ${this._stackOpen && this.project ? html`
         <loop-stack-dialog

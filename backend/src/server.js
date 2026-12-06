@@ -84,6 +84,7 @@ import { authSettings, createAuth, sessionInfo } from './auth.js';
 import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
 import { appDomains } from './app-domains.js';
+import { resourceHistoryFromEnv } from './resource-history.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
@@ -464,6 +465,21 @@ app.put('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
   setReleaseEnv(req.params.id, req.body?.env);
   res.json({ ok: true });
 }));
+
+// A project's CPU, memory and network over time (resource-history.js), for
+// the Resources dialog. { enabled: false } without a metrics source.
+const resourceHistory = resourceHistoryFromEnv();
+app.get('/api/projects/:id/resources', async (req, res) => {
+  if (!resourceHistory) return res.json({ enabled: false });
+  if (!await getProject(req.params.id)) return res.status(404).json({ error: 'no such project' });
+  try {
+    res.json({ enabled: true, ...await resourceHistory.project(req.params.id, String(req.query.range || '24h')) });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    console.error('[resources]', err.message);
+    res.status(502).json({ error: 'The resource history isn\'t available right now. Try again in a moment.' });
+  }
+});
 
 // Custom domains for releases (app-domains.js): the ones this Loop may use,
 // and attaching one to a project's release. { enabled: false } without a

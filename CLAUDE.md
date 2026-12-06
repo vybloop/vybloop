@@ -79,7 +79,8 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `PATCH` | `/api/folders/:folderId` | Rename a folder. Body: `{ name }`. |
 | `DELETE` | `/api/folders/:folderId` | Delete a folder; its projects move back to the top level (never deleted). |
 | `GET` | `/api/templates` | List available project templates. |
-| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range). |
+| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range) and `resourceHistory` (true with `LOOP_METRICS_URL`: the menu offers **Resources…**). |
+| `GET` | `/api/projects/:id/resources` | The project's resource history (see "Resource history"): `?range=1h\|6h\|24h\|7d` (default `24h`); `{ enabled: false }` without a metrics source. |
 | `GET` | `/api/domains` | Custom domains for releases (see "Releases"): `{ enabled, manageUrl, limit, domains }`. |
 | `PUT` | `/api/domains/:name` | Attach a domain to a project's release. Body: `{ release }` (a project id, or `null` to detach). |
 | `GET` | `/api/session` | `{ user: { name, email } \| null, signOutUrl, accountUrl }`: the login token's `name`/`email` claims (`user` is null without a login check) and the account menu's links (`LOOP_AUTH_SIGNOUT_URL`, `LOOP_AUTH_ACCOUNT_URL`). |
@@ -336,6 +337,8 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_GITHUB_BROKER_TOKEN_FILE` | — | With the broker: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_DOMAINS_URL` | — | Custom domains for releases from this service (see "Releases"). |
 | `LOOP_DOMAINS_TOKEN_FILE` | — | With the domains service: a file whose contents are sent as a bearer token on every call, read each time. |
+| `LOOP_METRICS_URL` | — | A Prometheus-compatible query API with Loop's usage series, for the Resources dialog (see "Resource history"). |
+| `LOOP_METRICS_TOKEN_FILE` | — | With the metrics API: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
 
 Settings in `.env` reach Loop through the `loop-env` Secret, which `install.sh` writes (not `dev.sh`).
@@ -351,6 +354,19 @@ A release is a project's compose stack built from a **commit** and run apart fro
 - **Access** (`GET /api/projects/:id/access`, `PUT …/access/:kind` with `{ public, allowed: [emails] }`, kinds `dev` and `release`): private by default. Loop only records it, as annotations on the app's Service (`loop.app/access`, `loop.app/allowed`), updated at once on a running app; whatever routes hostnames to the Services enforces it. An app reached on a host port isn't protected by it.
 - **Custom domains** (`app-domains.js`, with `LOOP_DOMAINS_URL`): Loop doesn't verify, route or get certificates for domains; a separate service does, and whatever routes hostnames to the Services serves them. The service answers `GET <url>` (`{ manageUrl, limit, domains: [{ name, status, release, problem }] }`, `status` one of `pending`, `active`, `failing`, `suspended`, `release` a project id or null, `problem` a sentence for the user or null, `under` the wildcard a hostname is under, `manageUrl` optionally where that domain's DNS is set up; a name `*.<base>` is a wildcard, which serves nothing itself: any name under it can be attached with a PUT, which creates it, and detaching removes it) and `PUT <url>/<name>` with `{ release: <project id> | null }` (the domain, or a 4xx `{ error }` shown as is), with `LOOP_DOMAINS_TOKEN_FILE` as bearer as for the GitHub broker. The list is cached 30 s; the dialog asks afresh when it opens. A project's domains are in its release summary (`domains`), and its first `active` or `failing` one becomes the first port's URL, so the sidebar and the dialog link there. Endpoints: `GET /api/domains` (`{ enabled: false }` without a service; `?fresh=1` skips the cache) and `PUT /api/domains/:name` (`{ release }`; notifies both projects' release summaries). Adding domains and their DNS happen at `manageUrl`. Deleting a project detaches its domains (`detachProject`, in `teardownProject`).
 - **UI**: the sidebar shows a release bar under the dev server bar (link when live) and a **Releases…** button for the dialog (status, custom domains: the release's hostnames in a table (routed via, status with **Verify ↗** while not verified, Remove) and one **Add a hostname** field that says as you type what the name would be (`domain-hostname.js`: covered by a verified domain, not verified yet, another release's → **Move here**, too deep, not one of your domains), Deploy/Stop/Start, history with rollback, deploy and app logs, env, access). SSE `release` events carry the summary (`GET /api/projects/:id/release`).
+
+### Resource history — `backend/src/resource-history.js`, `loop-resources-dialog.js`
+
+With `LOOP_METRICS_URL` set, the top-bar menu on a project page has **Resources…**: the project's CPU and memory over the last 1 hour, 6 hours, 24 hours or 7 days, stacked per kind of pod (agent, shell, dev server, release), its network in and out, and a table of averages and peaks per kind. Loop collects and stores nothing for it: it asks a Prometheus-compatible API (`GET <url>/api/v1/query_range`, with `LOOP_METRICS_TOKEN_FILE` as bearer as for the GitHub broker) for averages over each step of the range (`avg_over_time`; steps of 1 min, 5 min, 10 min and 1 h) of these gauges:
+
+| Series | Unit |
+|---|---|
+| `loop_cpu_usage_cores` | cores in use |
+| `loop_memory_usage_bytes` | bytes in use |
+| `loop_network_receive_bytes_per_second` | network in |
+| `loop_network_transmit_bytes_per_second` | network out |
+
+each with `project` (the pod's `loop.project` label: the project id, workstreams included) and `kind` (`agent`, `shell`, `dev`, `release`, from `loop.kind`, `loop.session` and `loop.stack`). Whatever answers the API produces them, e.g. Prometheus recording rules over cAdvisor's container metrics joined with those pod labels; other kinds are ignored. Times with no sample are gaps in the charts, not zeros, and the dialog says when the history starts. `GET /api/projects/:id/resources` returns `{ enabled, range, step, from, points, since, kinds: [{ kind, cpu, mem }], net: { rx, tx } }` (times in ms, one value per step, `null` where there's none); the dialog refreshes it every minute while open.
 
 ### Storage on a claim — `runtime/k8s/instance.js`
 
