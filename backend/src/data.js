@@ -1093,6 +1093,10 @@ export function setAgentSession(id, session) {
   persist();
 }
 
+export function getAgentSession(id) {
+  return projects.find(p => p.id === id)?.agentSession;
+}
+
 export function markAgentResume(id) {
   const project = projects.find(p => p.id === id);
   if (!project?.agentSession || project.agentResume) return;
@@ -1106,6 +1110,26 @@ export function takeAgentResume(id) {
   delete project.agentResume;
   persist();
   return getAgentCli(id) === 'claude' ? project.agentSession || null : null;
+}
+
+// What the project's agent may read without asking (agent-access.js):
+// { releaseLogs: 'always' } once the user chose "Always" for its release
+// logs; absent: ask. Per row, so per workstream.
+export function getAgentAccess(id) {
+  const project = projects.find(p => p.id === id);
+  return { releaseLogs: project?.agentAccess?.releaseLogs === 'always' ? 'always' : 'ask' };
+}
+
+export function setAgentAccess(id, { releaseLogs }) {
+  const project = projects.find(p => p.id === id);
+  if (!project) return null;
+  if (releaseLogs === 'always') project.agentAccess = { ...project.agentAccess, releaseLogs: 'always' };
+  else if (project.agentAccess) {
+    delete project.agentAccess.releaseLogs;
+    if (!Object.keys(project.agentAccess).length) delete project.agentAccess;
+  }
+  persist();
+  return getAgentAccess(id);
 }
 
 // Whether this project's stack may use `network_mode: host` under the k8s

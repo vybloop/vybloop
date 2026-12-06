@@ -7,6 +7,7 @@ import './loop-top-bar.js';
 import './loop-status-bar.js';
 import './loop-release-dialog.js';
 import { logHistoryEnabled } from './loop-log-history-dialog.js';
+import './loop-agent-access.js';
 import {
   iconArrowLeft, iconPlay, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
@@ -126,6 +127,8 @@ class LoopProjectScreen extends LitElement {
     _ports: { state: true },
     _logEmpty: { state: true },
     _logHistory: { state: true },
+    _agentPending: { state: true },
+    _agentRead: { state: true },
     _logHistoryOpen: { state: true },
     _dragOverFiles: { state: true },
     _dropTargetDir: { state: true },
@@ -3095,7 +3098,8 @@ class LoopProjectScreen extends LitElement {
     if (!this.project) return;
     const { name, workstream } = this.project;
     const base = workstream ? `${name} - ${workstream}` : name;
-    if (this._agentDoneUnseen) document.title = `Done! — ${base}`;
+    if (this._agentAsks) document.title = `Asking you — ${base}`;
+    else if (this._agentDoneUnseen) document.title = `Done! — ${base}`;
     else if (this._agentBusy) document.title = `${SPINNER_FRAMES[this._spinnerFrame]} ${base}`;
     else document.title = base;
   }
@@ -3565,6 +3569,19 @@ class LoopProjectScreen extends LitElement {
       // panel open; the user can dismiss it and it stays shut until the next one.
       this._sharedPanelOpen = true;
     });
+    // The agent asking to read its release's logs, and what it read
+    // (loop-agent-access.js).
+    this._sse.addEventListener('agent-permission', (e) => {
+      const pending = JSON.parse(e.data).pending || [];
+      const fresh = pending.some(p => !(this._agentPending || []).some(q => q.id === p.id));
+      this._agentPending = pending;
+      if (fresh && document.visibilityState !== 'visible') {
+        this._agentAsks = true;
+        this._updateTitle();
+      }
+      if (!pending.length && this._agentAsks) { this._agentAsks = false; this._updateTitle(); }
+    });
+    this._sse.addEventListener('agent-read', (e) => { this._agentRead = JSON.parse(e.data); });
     this._sse.addEventListener('agent-busy', (e) => {
       this._setAgentBusy(JSON.parse(e.data).busy);
     });
@@ -5666,6 +5683,7 @@ class LoopProjectScreen extends LitElement {
           @close=${() => { this._releaseOpen = false; this._loadRelease(); }}
         ></loop-release-dialog>
       ` : ''}
+      <loop-agent-access .projectId=${this.project.id} .pending=${this._agentPending || []} .lastRead=${this._agentRead}></loop-agent-access>
     `;
   }
 }

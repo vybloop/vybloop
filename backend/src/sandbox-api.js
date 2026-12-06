@@ -19,6 +19,9 @@
 //   POST /sandbox-api/v1/files?name=&caption=   body: the file (octet-stream)
 //   POST /sandbox-api/v1/git-credential     { host, owner } -> { username, password } | {}
 //   POST /sandbox-api/v1/workspace-changed  { git: bool }   something under /project changed
+//   POST /sandbox-api/v1/app-logs           { kind, q, range, before } -> the apps' log history
+//                                           (agent-access.js: the release's only once the user allows it)
+//   POST /sandbox-api/v1/app-metrics        { what, range, name, type, kind } -> resource and app metrics
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { dirname } from 'path';
@@ -72,7 +75,9 @@ export function verifyToken(key, token) {
 //   storeFile(projectId, readable, { name, caption, size }) -> entry | null
 //   getCredential(projectId, { host, owner }) -> { username, password } | null
 //   onWorkspaceChanged(projectId, { git })
-export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, getCredential, onWorkspaceChanged }) {
+//   appLogs(projectId, body), appMetrics(projectId, body)   optional; errors
+//                                               with .status are answered with it
+export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, getCredential, onWorkspaceChanged, appLogs, appMetrics }) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -128,6 +133,25 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, getCreden
     await onWorkspaceChanged(req.sandboxProject, { git: !!req.body?.git });
     res.status(204).end();
   }));
+
+  // Reads for the agent: a 4xx error's message is for it to act on.
+  const read = fn => safe(async (req, res) => {
+    if (!fn) return res.status(404).json({ error: 'not available on this Loop' });
+    const b = req.body || {};
+    const str = (k, max = 200) => (typeof b[k] === 'string' ? b[k].slice(0, max) : undefined);
+    try {
+      res.json(await fn(req.sandboxProject, {
+        kind: str('kind'), q: str('q'), range: str('range'), what: str('what'), name: str('name'), type: str('type'),
+        before: Number.isFinite(b.before) ? b.before : undefined,
+      }));
+    } catch (err) {
+      if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: err.message });
+      console.error(`[sandbox-api] ${req.path}:`, err.message);
+      res.status(502).json({ error: 'not available right now; try again in a moment' });
+    }
+  });
+  router.post('/app-logs', json, read(appLogs));
+  router.post('/app-metrics', json, read(appMetrics));
 
   return router;
 }

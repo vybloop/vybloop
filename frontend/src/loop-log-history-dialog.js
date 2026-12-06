@@ -30,6 +30,7 @@ class LoopLogHistoryDialog extends LitElement {
     _manageUrl: { state: true },
     _loading: { state: true },
     _error: { state: true },
+    _agent: { state: true },
   };
 
   constructor() {
@@ -50,6 +51,7 @@ class LoopLogHistoryDialog extends LitElement {
     super.connectedCallback();
     window.addEventListener('keydown', this._onKeyDown, true);
     this._load();
+    this._loadAgent();
   }
 
   disconnectedCallback() {
@@ -92,6 +94,22 @@ class LoopLogHistoryDialog extends LitElement {
   }
 
   _set(k, v) { this[k] = v; this._load(); }
+
+  // Whether the agent may read the release's logs without asking
+  // (backend/src/agent-access.js).
+  async _loadAgent() {
+    try {
+      const r = await fetch(`/api/projects/${encodeURIComponent(this.project.id)}/agent-access`);
+      if (r.ok) this._agent = await r.json();
+    } catch { /* the line just isn't shown */ }
+  }
+
+  async _setAgent(releaseLogs) {
+    const r = await fetch(`/api/projects/${encodeURIComponent(this.project.id)}/agent-access`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ releaseLogs }),
+    });
+    if (r.ok) this._agent = { ...this._agent, ...(await r.json()) };
+  }
 
   _onInput(e) {
     this._q = e.target.value;
@@ -166,7 +184,9 @@ class LoopLogHistoryDialog extends LitElement {
     .empty, .error { padding: 32px 12px; text-align: center; font-family: var(--font-sans); font-size: 13px; color: var(--fg-3); }
     .error { color: var(--del); }
     .foot { display: flex; align-items: center; gap: 10px; padding: 10px 20px 16px; font-size: 11.5px; color: var(--fg-3); }
-    .foot .grow { flex: 1; }
+    .foot .grow { flex: 1; text-align: right; }
+    .foot b { font-weight: 500; color: var(--fg-1); }
+    .foot a { color: var(--fg-2); }
     .btn {
       padding: 5px 12px; font-size: 12px; font-family: var(--font-sans); border-radius: var(--radius-sm);
       border: 1px solid var(--line); background: var(--bg-2); color: var(--fg-1); cursor: pointer;
@@ -205,6 +225,10 @@ class LoopLogHistoryDialog extends LitElement {
               : lines.map(l => html`<div class="row"><span class="t" title=${l.time}>${this._time(l.time)}</span><span class="src ${l.kind}">${l.kind === 'release' ? 'release' : 'dev'}${l.service ? html` · ${l.service}` : ''}</span><span class="m">${l.msg}</span></div>`)}
           </div>
           <div class="foot">
+            ${this._agent && !this.project.parentId ? html`<span title="The agent can read the dev server's logs and the metrics without asking">Agent and release logs: ${this._agent.releaseLogs === 'always'
+              ? html`<b>always allowed</b> · <a href="#" @click=${e => { e.preventDefault(); this._setAgent('ask'); }}>Ask each time</a>`
+              : html`asks you each time`}</span>` : ''}
+            ${this._agent && this.project.parentId && this._agent.releaseLogs === 'always' ? html`<span>Agent and release logs: <b>always allowed</b> · <a href="#" @click=${e => { e.preventDefault(); this._setAgent('ask'); }}>Ask each time</a></span>` : ''}
             <span class="grow">${lines?.length ? `${lines.length.toLocaleString()} line${lines.length === 1 ? '' : 's'}${this._more ? ', more before' : ''}` : ''}</span>
             ${this._more ? html`<button class="btn" ?disabled=${this._loading} @click=${() => this._load(true)}>Load older</button>` : ''}
           </div>

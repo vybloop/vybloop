@@ -1,0 +1,133 @@
+// What a project's agent may read about its running apps, through the
+// sandbox API (loop-api.js logs / metrics): their log history
+// (log-history.js) and resource and app metrics (resource-history.js).
+//
+//   - Metrics and the dev server's logs: answered at once. The dev server is
+//     the agent's own work and private unless the user opened it up.
+//   - The release's logs: only with the user's say-so, asked in Loop's UI
+//     (never in the sandbox, where the agent controls everything). Releases
+//     serve real users, so their logs hold those users' data and text anyone
+//     on the internet can put there (request paths, form fields), which an
+//     agent reading it could take as instructions. The user answers once,
+//     for this agent session, or always for this project (revocable).
+//
+// A project only ever reads its own: dev logs are the row's own, release
+// logs and metrics those of the project it belongs to (a workstream's
+// parent: workstreams don't deploy). Every read is announced to the UI
+// (`agent-read`), so the user sees what the agent looked at.
+import { randomBytes } from 'crypto';
+import { RANGES as LOG_RANGES } from './log-history.js';
+import { RANGES as METRIC_RANGES } from './resource-history.js';
+
+export const APPROVAL_WAIT_MS = 120_000;
+export const DECISIONS = ['once', 'session', 'always', 'deny'];
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+// deps:
+//   logHistory, resourceHistory     null when not configured
+//   getProject(id), getAgentAccess(id), setAgentAccess(id, access)
+//   agentSession(id)                the agent's conversation id, if any
+//   broadcast(projectId, event, data)   to the project's open pages
+export function createAgentAccess({
+  logHistory, resourceHistory, getProject, getAgentAccess, setAgentAccess, agentSession = () => undefined,
+  broadcast, waitMs = APPROVAL_WAIT_MS, newId = () => randomBytes(8).toString('hex'),
+}) {
+  // projectId -> the agent session a "session" grant was given in.
+  const grants = new Map();
+  // id -> { id, projectId, what, at, resolve, timer }
+  const pending = new Map();
+
+  const sessionOf = id => agentSession(id) ?? '';
+  const allowed = id => getAgentAccess(id).releaseLogs === 'always'
+    || (grants.has(id) && grants.get(id) === sessionOf(id));
+
+  function view(p) {
+    return { id: p.id, what: p.what, at: p.at, expiresAt: p.at + waitMs };
+  }
+
+  // Ask the user; resolves with their decision, or 'timeout'.
+  function ask(projectId, what) {
+    return new Promise(resolve => {
+      const id = newId();
+      const p = { id, projectId, what, at: Date.now(), resolve };
+      p.timer = setTimeout(() => settle(p, 'timeout'), waitMs);
+      pending.set(id, p);
+      broadcast(projectId, 'agent-permission', { pending: pendingFor(projectId) });
+    });
+  }
+
+  function settle(p, decision) {
+    if (!pending.delete(p.id)) return;
+    clearTimeout(p.timer);
+    p.resolve(decision);
+    broadcast(p.projectId, 'agent-permission', { pending: pendingFor(p.projectId) });
+  }
+
+  function pendingFor(projectId) {
+    return [...pending.values()].filter(p => p.projectId === projectId).map(view);
+  }
+
+  // The user's answer from Loop's UI. "session" and "always" also let every
+  // other request of this project that's waiting through.
+  function answer(projectId, requestId, decision) {
+    if (!DECISIONS.includes(decision)) throw fail(400, `decision is one of ${DECISIONS.join(', ')}`);
+    const p = pending.get(requestId);
+    if (!p || p.projectId !== projectId) throw fail(404, 'That request is no longer waiting.');
+    if (decision === 'always') setAgentAccess(projectId, { releaseLogs: 'always' });
+    if (decision === 'session') grants.set(projectId, sessionOf(projectId));
+    settle(p, decision);
+    if (decision === 'session' || decision === 'always') {
+      for (const other of [...pending.values()]) if (other.projectId === projectId) settle(other, decision);
+    }
+  }
+
+  // The agent's sandbox stopped: a session grant ends with it.
+  function endSession(projectId) {
+    grants.delete(projectId);
+  }
+
+  function describe(o) {
+    return `${o.kind === 'release' ? 'release' : 'dev server'} logs, last ${o.range}${o.q ? `, matching "${o.q}"` : ''}`;
+  }
+
+  async function logs(projectId, { kind = 'dev', q = '', range = '1h', before } = {}) {
+    if (!logHistory) throw fail(404, 'This Loop has no log history.');
+    if (kind !== 'dev' && kind !== 'release') throw fail(400, 'kind is dev or release');
+    if (!LOG_RANGES[range]) throw fail(400, `range is one of ${Object.keys(LOG_RANGES).join(', ')}`);
+    const project = await getProject(projectId);
+    if (!project) throw fail(404, 'no such project');
+    const what = describe({ kind, q, range });
+    if (kind === 'release' && !allowed(projectId)) {
+      const decision = await ask(projectId, what);
+      if (decision === 'deny') throw fail(403, 'The user declined access to the release logs. Don\'t ask again unless they tell you to.');
+      if (decision === 'timeout') throw fail(403, 'Nobody approved access to the release logs in Loop in time. Ask the user to open this project in Loop and approve the request there, then try again.');
+    }
+    const target = kind === 'release' ? project.parentId || projectId : projectId;
+    const out = await logHistory.search(target, { kind, q, range, before });
+    broadcast(projectId, 'agent-read', { what, lines: out.lines.length, at: Date.now() });
+    return { kind, range, q, ...out };
+  }
+
+  async function metrics(projectId, { what = 'resources', range = '1h', name = '', type = '', kind = 'release' } = {}) {
+    if (!resourceHistory) throw fail(404, 'This Loop has no metrics.');
+    if (!METRIC_RANGES[range]) throw fail(400, `range is one of ${Object.keys(METRIC_RANGES).join(', ')}`);
+    const project = await getProject(projectId);
+    if (!project) throw fail(404, 'no such project');
+    let out;
+    if (what === 'resources') {
+      // Resources are per row (a workstream's own sandbox and dev server).
+      out = await resourceHistory.project(projectId, range);
+    } else if (what === 'app-metrics') {
+      out = await resourceHistory.appMetrics(kind === 'release' ? project.parentId || projectId : projectId);
+    } else if (what === 'app-metric') {
+      out = await resourceHistory.appMetric(kind === 'release' ? project.parentId || projectId : projectId, { name, type, kind, range });
+    } else {
+      throw fail(400, 'what is resources, app-metrics or app-metric');
+    }
+    broadcast(projectId, 'agent-read', { what: what === 'resources' ? `resource history, last ${range}` : what === 'app-metric' ? `app metric ${name} (${kind}), last ${range}` : 'the list of app metrics', at: Date.now() });
+    return out;
+  }
+
+  return { logs, metrics, answer, endSession, pendingFor, allowed };
+}

@@ -65,6 +65,9 @@ import {
   getAppAccess,
   setAppAccess,
   setAgentSession,
+  getAgentAccess,
+  setAgentAccess,
+  getAgentSession,
   markAgentResume,
   takeAgentResume,
   setHostNetwork,
@@ -86,6 +89,7 @@ import { appUrls } from './app-urls.js';
 import { appDomains } from './app-domains.js';
 import { resourceHistoryFromEnv } from './resource-history.js';
 import { logHistoryFromEnv } from './log-history.js';
+import { createAgentAccess } from './agent-access.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
@@ -179,6 +183,10 @@ app.use(API_PREFIX, sandboxApiRouter({
   // sandboxes; an instance belongs to one user, whose repos they all work on.
   getCredential: (projectId, { owner }) => getCredentialForOwner(owner),
   onWorkspaceChanged: (projectId, { git }) => notifyWorkspaceChanged(projectId, { git }),
+  // The apps' logs and metrics, for the agent (agent-access.js; set up
+  // further down, with the sources).
+  appLogs: (projectId, o) => agentAccess.logs(projectId, o),
+  appMetrics: (projectId, o) => agentAccess.metrics(projectId, o),
 }));
 
 // For probes: no login, says nothing.
@@ -504,6 +512,34 @@ app.get('/api/projects/:id/log-history', async (req, res) => {
     if (err.status === 400) return res.status(400).json({ error: err.message });
     console.error('[log-history]', err.message);
     res.status(502).json({ error: 'The log history isn\'t available right now. Try again in a moment.' });
+  }
+});
+
+// What the agent may read about its apps (agent-access.js): release logs
+// only with the user's approval, asked here (agent-permission events) and
+// answered with POST …/agent-access/requests/:requestId.
+const agentAccess = createAgentAccess({
+  logHistory, resourceHistory, getProject, getAgentAccess, setAgentAccess,
+  agentSession: getAgentSession,
+  broadcast: broadcastEvent,
+});
+app.get('/api/projects/:id/agent-access', async (req, res) => {
+  if (!await getProject(req.params.id)) return res.status(404).json({ error: 'no such project' });
+  res.json({ ...getAgentAccess(req.params.id), logs: !!logHistory, metrics: !!resourceHistory, pending: agentAccess.pendingFor(req.params.id) });
+});
+app.put('/api/projects/:id/agent-access', async (req, res) => {
+  if (!await getProject(req.params.id)) return res.status(404).json({ error: 'no such project' });
+  const releaseLogs = req.body?.releaseLogs;
+  if (releaseLogs !== 'ask' && releaseLogs !== 'always') return res.status(400).json({ error: 'releaseLogs is ask or always' });
+  if (releaseLogs === 'ask') agentAccess.endSession(req.params.id);
+  res.json(setAgentAccess(req.params.id, { releaseLogs }));
+});
+app.post('/api/projects/:id/agent-access/requests/:requestId', (req, res) => {
+  try {
+    agentAccess.answer(req.params.id, req.params.requestId, String(req.body?.decision || ''));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -1099,6 +1135,8 @@ app.get('/api/projects/:id/events', async (req, res) => {
   res.write(`event: files\ndata: ${JSON.stringify(tree ?? [])}\n\n`);
   if (isProjectStale(req.params.id)) res.write(`event: stale\ndata: ${JSON.stringify({ stale: true })}\n\n`);
   res.write(`event: agent-busy\ndata: ${JSON.stringify({ busy: isAgentBusy(req.params.id) })}\n\n`);
+  const waiting = agentAccess.pendingFor(req.params.id);
+  if (waiting.length) res.write(`event: agent-permission\ndata: ${JSON.stringify({ pending: waiting })}\n\n`);
 
   getOrCreateWatcher(req.params.id).addClient(res);
 });
@@ -1175,7 +1213,7 @@ async function destroyAllSessions(type) {
   const matches = [...sessions.entries()].filter(([key]) => !type || key.endsWith(`:${type}`));
   for (const [key] of matches) {
     sessions.delete(key);
-    if (key.endsWith(':agent')) setAgentBusy(key.slice(0, -':agent'.length), false);
+    if (key.endsWith(':agent')) { setAgentBusy(key.slice(0, -':agent'.length), false); agentAccess.endSession(key.slice(0, -':agent'.length)); }
   }
   await Promise.all(matches.map(([, s]) => s.destroy().catch(() => {})));
   await runtime.destroySessions({ type }).catch(err => console.error('[sessions] cleanup failed:', err.message));
@@ -1189,7 +1227,7 @@ async function destroyProjectSessions(projectId, type) {
     key.startsWith(`${projectId}:`) && (!type || key.endsWith(`:${type}`)));
   for (const [key, session] of matches) {
     sessions.delete(key);
-    if (key.endsWith(':agent')) setAgentBusy(projectId, false);
+    if (key.endsWith(':agent')) { setAgentBusy(projectId, false); agentAccess.endSession(projectId); }
     await session.destroy().catch(() => {});
   }
   await runtime.destroySessions({ projectId, type })
