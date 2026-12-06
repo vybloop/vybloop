@@ -15,6 +15,7 @@ import { join } from 'path';
 import { runtime } from './runtime/index.js';
 import { getReleases, saveRelease, getAppAccess } from './data.js';
 import { startBuildCapture, getOrCreateBuffer } from './log-manager.js';
+import { openBuildLog, releaseBuildLog } from './build-logs.js';
 import { appUrls } from './app-urls.js';
 import { appDomains, withDomains } from './app-domains.js';
 
@@ -129,7 +130,7 @@ export async function deployRelease(id, { from } = {}) {
 }
 
 async function run(id, rec) {
-  const buf = startBuildCapture(releaseLogKey(id));
+  const buf = startBuildCapture(releaseLogKey(id), openBuildLog(id, 'release', rec.n));
   const dir = releaseDir(id, rec.n);
   buf.add(`[loop] Deploying release ${rec.n}: ${rec.commit.slice(0, 12)} ${rec.subject || ''}`);
   try {
@@ -137,12 +138,14 @@ async function run(id, rec) {
     const env = getReleaseEnv(id);
     if (env.trim()) writeFileSync(join(dir, '.env'), env, { mode: 0o600 });
     await runtime.releaseUp(id, dir, rec.n, buf);
-    saveRelease(id, { n: rec.n, status: 'deployed' });
+    saveRelease(id, { n: rec.n, status: 'deployed', liveAt: new Date().toISOString() });
     buf.add(`[loop] Release ${rec.n} is live`);
     pruneDirs(id, rec.n);
   } catch (err) {
     saveRelease(id, { n: rec.n, status: 'failed', error: err.message });
     buf.add(`[loop] Release ${rec.n} failed: ${err.message}`);
+  } finally {
+    buf.endBuild();
   }
 }
 
@@ -185,6 +188,12 @@ export async function releaseSummary(id) {
   };
 }
 
+// The last deploy's output since Loop started: [{ time, service, msg }].
 export function releaseLog(id) {
   return getOrCreateBuffer(releaseLogKey(id)).snapshot();
+}
+
+// Release n's build output: [{ time, msg }], or null when it isn't kept.
+export function releaseBuild(id, n) {
+  return releaseBuildLog(id, n);
 }

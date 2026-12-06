@@ -78,7 +78,7 @@ import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone
 import { installAgentHooks } from './agent-hooks.js';
 import {
   installShareTool, storeSharedFile, listSharedFiles, getSharedFile,
-  deleteSharedFile, clearSharedFiles, sharedImageMime,
+  deleteSharedFile, clearSharedFiles, sharedImageMime, recordShownView,
 } from './shared-files.js';
 import { startCredentialBroker } from './git-credential-broker.js';
 import { getGithubStatus, createRepo, listRepos, listRepoTargets, getCredentialForOwner, removeGithubInstallation } from './git-auth.js';
@@ -89,9 +89,11 @@ import { appUrls } from './app-urls.js';
 import { appDomains } from './app-domains.js';
 import { resourceHistoryFromEnv } from './resource-history.js';
 import { logHistoryFromEnv } from './log-history.js';
+import { openBuildLog, searchBuildLogs } from './build-logs.js';
+import { mergeBuildLines } from './log-merge.js';
 import { createAgentAccess } from './agent-access.js';
 import {
-  initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, getReleaseEnv, setReleaseEnv,
+  initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
 import { idleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer } from './log-manager.js';
@@ -178,6 +180,8 @@ app.use(API_PREFIX, sandboxApiRouter({
     if (entry) broadcastSharedFile(projectId, entry);
     return entry;
   },
+  // Nothing but the filters is stored, and nothing goes back to the sandbox.
+  showView: (projectId, view) => { broadcastSharedFile(projectId, recordShownView(projectId, view)); },
   // Same answer as the socket broker gives: the instance's GitHub access for
   // that owner. The token only proves the caller is one of this instance's
   // sandboxes; an instance belongs to one user, whose repos they all work on.
@@ -353,7 +357,7 @@ app.post('/api/projects/:id/run', async (req, res) => {
     broadcastStatus(id, 'running');
     notifyProjectStarted(id);
     res.json({ status: 'running' });
-    const buf = startBuildCapture(id);
+    const buf = startBuildCapture(id, openBuildLog(id, 'dev'));
     (async () => {
       // Clear anything left over from a prior crashed shutdown.
       await runtime.prepareStackUp(id);
@@ -364,10 +368,11 @@ app.post('/api/projects/:id/run', async (req, res) => {
         startLogCapture(id, repoPath, logsSince);
         publishPorts(id, repoPath);
       } catch (err) {
+        buf.endBuild();
         if (err.cancelled) return; // stopped by the user; the stop path owns status
         console.error(`[compose] up failed for ${id}:`, err.message);
         setProjectStatus(id, 'error');
-        broadcastStatus(id, 'error', err.quota ? 'Not enough room in the resource quota — check the Logs tab' : 'Build failed — check the Logs tab');
+        broadcastStatus(id, 'error', err.quota ? 'Not enough room in the resource quota — see Logs' : 'Build failed — see Logs');
         notifyProjectStopped(id);
       }
     })();
@@ -384,7 +389,7 @@ app.post('/api/projects/:id/restart', async (req, res) => {
   notifyProjectStarted(id);
   res.json({ status: 'running' });
   stopLogCapture(id);
-  const buf = startBuildCapture(id);
+  const buf = startBuildCapture(id, openBuildLog(id, 'dev'));
 
   buf.add('[loop] Restart: stopping the existing stack');
   await runtime.cancelStackUp(id, buf);
@@ -405,10 +410,11 @@ app.post('/api/projects/:id/restart', async (req, res) => {
       broadcastStatus(id, 'running');
       publishPorts(id, repoPath);
     } catch (upErr) {
+      buf.endBuild();
       if (upErr.cancelled) return; // superseded by a stop/restart; that path owns status
       console.error(`[compose] restart/up failed for ${id}:`, upErr.message);
       setProjectStatus(id, 'error');
-      broadcastStatus(id, 'error', upErr.quota ? 'Not enough room in the resource quota — check the Logs tab' : 'Build failed — check the Logs tab');
+      broadcastStatus(id, 'error', upErr.quota ? 'Not enough room in the resource quota — see Logs' : 'Build failed — see Logs');
       notifyProjectStopped(id);
     }
   })();
@@ -460,9 +466,16 @@ app.post('/api/projects/:id/release/stop', releaseRoute(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// The last deploy's output, and the running release's container logs.
+// Live output: the last deploy's and the running release's containers', oldest
+// first, as [{ time, service, msg }] (service '': the deploy's own lines).
 app.get('/api/projects/:id/release/logs', releaseRoute(async (req, res) => {
-  res.json({ deploy: releaseLog(req.params.id), app: await runtime.releaseLogs(req.params.id, 500) });
+  const app = await runtime.releaseLogs(req.params.id, 500);
+  res.json({ lines: [...releaseLog(req.params.id), ...app].sort((a, b) => Date.parse(a.time) - Date.parse(b.time)) });
+}));
+
+// One release's build output: { lines: [{ time, msg }] }, null when not kept.
+app.get('/api/projects/:id/release/:n(\\d+)/build', releaseRoute(async (req, res) => {
+  res.json({ lines: releaseBuild(req.params.id, Number(req.params.n)) });
 }));
 
 app.get('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
@@ -476,7 +489,7 @@ app.put('/api/projects/:id/release/env', releaseRoute(async (req, res) => {
 }));
 
 // A project's CPU, memory and network over time, and its apps' own metrics
-// (resource-history.js), for the Metrics dialog. { enabled: false }
+// (resource-history.js), for the Metrics page. { enabled: false }
 // without a metrics source.
 const resourceHistory = resourceHistoryFromEnv();
 const historyRoute = (path, tag, answer) => app.get(path, async (req, res) => {
@@ -496,24 +509,34 @@ historyRoute('/api/projects/:id/app-metrics/series', 'app-metrics', req => resou
   name: String(req.query.name || ''), type: String(req.query.type || ''), kind: String(req.query.kind || ''), range: String(req.query.range || '24h'),
 }));
 
-// A project's log history (log-history.js): its dev server's and releases'
-// past output, searched. { enabled: false } without a log history service.
+// A project's log history (log-history.js), its apps' past output searched,
+// with Loop's own build logs (build-logs.js) among the lines. ?services=a,b:
+// those services only (empty: none); ?build=0: no build lines.
+// { enabled: false } without a log history service.
 const logHistory = logHistoryFromEnv();
-app.get('/api/projects/:id/log-history', async (req, res) => {
+const logHistoryRoute = (path, answer) => app.get(path, async (req, res) => {
   if (!logHistory) return res.json({ enabled: false });
   if (!await getProject(req.params.id)) return res.status(404).json({ error: 'no such project' });
+  const services = typeof req.query.services === 'string' ? req.query.services.split(',').filter(Boolean) : null;
+  const before = Number(req.query.before);
   try {
-    const before = Number(req.query.before);
-    res.json({ enabled: true, ...await logHistory.search(req.params.id, {
-      kind: String(req.query.kind || ''), q: String(req.query.q || ''), range: String(req.query.range || '24h'),
+    res.json({ enabled: true, ...await answer(req.params.id, {
+      kind: String(req.query.kind || ''), q: String(req.query.q || ''), range: String(req.query.range || '24h'), services,
       before: Number.isFinite(before) && before > 0 ? before : undefined,
-    }) });
+    }, req.query.build !== '0') });
   } catch (err) {
     if (err.status === 400) return res.status(400).json({ error: err.message });
     console.error('[log-history]', err.message);
     res.status(502).json({ error: 'The log history isn\'t available right now. Try again in a moment.' });
   }
 });
+logHistoryRoute('/api/projects/:id/log-history', async (id, o, build) => {
+  const page = await logHistory.search(id, o);
+  if (!build) return page;
+  const { start, end } = logHistory.span(o.range, o.before);
+  return mergeBuildLines(page, (from, to) => searchBuildLogs(id, { kind: o.kind, q: o.q, start: from, end: to }), { start, end });
+});
+logHistoryRoute('/api/projects/:id/log-history/counts', async (id, o) => ({ chart: await logHistory.counts(id, o) }));
 
 // What the agent may read about its apps (agent-access.js): release logs
 // only with the user's approval, asked here (agent-permission events) and
@@ -739,7 +762,8 @@ app.get('/api/projects/:id/image', async (req, res) => {
   res.sendFile(abs, { dotfiles: 'allow' });
 });
 
-// Files an inner agent shared with the UI via /claudeconfig/loop-share.sh.
+// What the agent showed the user (loop-api.js show): files, and Logs or
+// Metrics views (`view`: their filters; no file behind them).
 app.get('/api/projects/:id/shared-files', async (req, res) => {
   const project = await getProject(req.params.id);
   if (!project) return res.status(404).json({ error: 'not found' });

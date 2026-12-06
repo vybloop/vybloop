@@ -1,5 +1,5 @@
-// The sandbox API: how processes inside a sandbox (hook scripts, the share
-// tool, the git credential helper, the workspace watcher) talk to Loop. Plain
+// The sandbox API: how processes inside a sandbox (hook scripts, the
+// agent's loop-api.js, the git credential helper, the workspace watcher) talk to Loop. Plain
 // HTTP to Loop's own server under /sandbox-api/v1, so it works wherever the
 // sandbox runs: another pod, another node, under a sandboxed runtime such as
 // gVisor (where Unix sockets on a shared volume don't connect across pods and
@@ -17,6 +17,8 @@
 //   POST /sandbox-api/v1/events             { event: "agent-start" | "agent-done", session? }
 //                                           session: the agent's conversation id, if it has one
 //   POST /sandbox-api/v1/files?name=&caption=   body: the file (octet-stream)
+//   POST /sandbox-api/v1/show               { what: "logs" | "metrics", kind, range, q, name, caption }
+//                                           open that view for the user (nothing in it comes back)
 //   POST /sandbox-api/v1/git-credential     { host, owner } -> { username, password } | {}
 //   POST /sandbox-api/v1/workspace-changed  { git: bool }   something under /project changed
 //   POST /sandbox-api/v1/app-logs           { kind, q, range, before } -> the apps' log history
@@ -29,7 +31,7 @@ import express from 'express';
 
 export const API_PREFIX = '/sandbox-api/v1';
 
-// Largest file the share tool may upload. Matches the shared-files store's
+// Largest file `show` may upload. Matches the shared-files store's
 // per-project cap: anything bigger would evict everything else anyway.
 export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 
@@ -73,11 +75,12 @@ export function verifyToken(key, token) {
 //   onRequest(projectId)                        optional; on every authenticated request
 //   onEvent(projectId, event, { session })
 //   storeFile(projectId, readable, { name, caption, size }) -> entry | null
+//   showView(projectId, { what, kind, range, q, name, caption })   throws with .status 400
 //   getCredential(projectId, { host, owner }) -> { username, password } | null
 //   onWorkspaceChanged(projectId, { git })
 //   appLogs(projectId, body), appMetrics(projectId, body)   optional; errors
 //                                               with .status are answered with it
-export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, getCredential, onWorkspaceChanged, appLogs, appMetrics }) {
+export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView, getCredential, onWorkspaceChanged, appLogs, appMetrics }) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -115,6 +118,17 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, getCreden
     const entry = await storeFile(req.sandboxProject, req, { name, caption, size });
     if (!entry) return res.status(400).json({ error: 'file not stored' });
     res.status(201).json(entry);
+  }));
+
+  router.post('/show', json, safe(async (req, res) => {
+    const str = k => (typeof req.body?.[k] === 'string' ? req.body[k].slice(0, 500) : undefined);
+    try {
+      await showView(req.sandboxProject, { what: str('what'), kind: str('kind'), range: str('range'), q: str('q'), name: str('name'), caption: str('caption') });
+    } catch (err) {
+      if (err.status === 400) return res.status(400).json({ error: err.message });
+      throw err;
+    }
+    res.status(204).end();
   }));
 
   router.post('/git-credential', json, safe(async (req, res) => {

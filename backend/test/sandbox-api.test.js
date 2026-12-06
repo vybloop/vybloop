@@ -28,6 +28,10 @@ app.use(API_PREFIX, sandboxApiRouter({
     stored.push({ projectId, ...meta, data });
     return { file: 'x', name: meta.name, size: data.length };
   },
+  showView: (projectId, view) => {
+    if (view.range === '30d') throw Object.assign(new Error('range is one of 1h, 6h'), { status: 400 });
+    calls.push({ kind: 'show', projectId, view });
+  },
   getCredential: (projectId, { host, owner }) => {
     calls.push({ kind: 'cred', projectId, host, owner });
     return owner === 'acme' ? { username: 'x-access-token', password: 'secret-token' } : null;
@@ -116,7 +120,7 @@ function runClient(args, { env, input } = {}) {
   });
 }
 
-test('client: event, share and git credential', async () => {
+test('client: event, show and git credential', async () => {
   calls.length = 0;
   stored.length = 0;
   const env = clientEnv('cx');
@@ -126,8 +130,9 @@ test('client: event, share and git credential', async () => {
   const file = join(dir, 'shot.png');
   const bytes = randomBytes(200_000);
   writeFileSync(file, bytes);
-  const share = await runClient(['share', file, 'shot.png', 'the result'], { env });
-  assert.equal(share.code, 0, share.err);
+  const show = await runClient(['show', file, 'the', 'result'], { env });
+  assert.equal(show.code, 0, show.err);
+  assert.match(show.out, /Opened shot\.png in Loop/);
   assert.equal(stored.length, 1);
   assert.equal(stored[0].projectId, 'cx');
   assert.equal(stored[0].name, 'shot.png');
@@ -142,13 +147,13 @@ test('client: event, share and git credential', async () => {
   assert.deepEqual(calls.at(-1), { kind: 'cred', projectId: 'cx', host: 'github.com', owner: 'acme' });
 });
 
-test('client: hooks never fail when Loop is unreachable; share does', async () => {
+test('client: hooks never fail when Loop is unreachable; show does', async () => {
   const env = { ...process.env, LOOP_API_URL: 'http://127.0.0.1:9/sandbox-api/v1', LOOP_SANDBOX_TOKEN: 'demo.x' };
   assert.equal((await runClient(['event', 'agent-done'], { env })).code, 0);
   assert.equal((await runClient(['git-credential', 'get'], { env, input: 'host=github.com\n\n' })).code, 0);
   const file = join(dir, 'f.txt');
   writeFileSync(file, 'x');
-  assert.equal((await runClient(['share', file, 'f.txt'], { env })).code, 1);
+  assert.equal((await runClient(['show', file], { env })).code, 1);
 });
 
 test('watcher reports worktree and git changes', async (t) => {
@@ -259,7 +264,7 @@ test('share tool uploads files and archived directories over the API', async () 
   writeFileSync(file, 'pdf bytes');
   const one = await runSh(shareToolScript(), [file, 'the', 'report'], env);
   assert.equal(one.code, 0, one.err);
-  assert.match(one.out, /Shared report\.pdf/);
+  assert.match(one.out, /Opened report\.pdf/);
   assert.deepEqual([stored[0].name, stored[0].caption, stored[0].data.toString()], ['report.pdf', 'the report', 'pdf bytes']);
 
   const dist = join(dir, 'dist');
@@ -272,6 +277,45 @@ test('share tool uploads files and archived directories over the API', async () 
 
   const bad = await runSh(shareToolScript(), [join(dir, 'missing')], env);
   assert.equal(bad.code, 1);
+});
+
+test('client: show logs and metrics sends the filters and gets nothing back', async () => {
+  calls.length = 0;
+  const env = clientEnv('cx');
+  let r = await runClient(['show', 'logs', '--release', '--since', '6h', '--grep', '500', '--caption', 'The errors'], { env });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, 'Opened Logs in Loop for the user (release, "500").\n');
+  assert.deepEqual(calls, [{ kind: 'show', projectId: 'cx', view: { what: 'logs', kind: 'release', range: '6h', q: '500', name: undefined, caption: 'The errors' } }]);
+  r = await runClient(['show', 'metrics', 'orders_total', '--dev'], { env });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(calls.at(-1).view, { what: 'metrics', kind: 'dev', range: '', q: undefined, name: 'orders_total', caption: '' });
+  r = await runClient(['show', 'logs', '--since', '30d'], { env });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /range is one of/);
+  // A file called logs, by the old tool or as ./logs.
+  const { shareToolScript } = await import('../src/shared-files.js');
+  stored.length = 0;
+  assert.equal((await runClient(['show', join(dir, 'nope')], { env })).code, 1);
+  const script = shareToolScript();
+  assert.match(script, /src="\.\/\$src"/);
+});
+
+test('shown views: validated, stored without a file, the same one moves up', async () => {
+  const { recordShownView, listSharedFiles, deleteSharedFile } = await import('../src/shared-files.js');
+  const a = recordShownView('views', { what: 'logs', kind: 'release', range: '6h', q: 'x' });
+  recordShownView('views', { what: 'metrics', kind: 'release', name: 'orders_total' });
+  assert.equal(a.kind, 'logs');
+  assert.deepEqual(a.view, { kind: 'release', range: '6h', q: 'x' });
+  await new Promise(r => setTimeout(r, 5));
+  const again = recordShownView('views', { what: 'logs', kind: 'release', range: '6h', q: 'x', caption: 'again' });
+  const list = listSharedFiles('views');
+  assert.deepEqual(list.map(e => [e.kind, e.caption]), [['logs', 'again'], ['metrics', '']]);
+  deleteSharedFile('views', again.file);
+  assert.equal(listSharedFiles('views').length, 1);
+  for (const bad of [{ what: 'env', kind: 'dev' }, { what: 'logs', kind: 'agent' }, { what: 'logs', kind: 'dev', range: '30d' },
+    { what: 'metrics', kind: 'dev', range: 'live' }, { what: 'metrics', kind: 'dev', name: 'a"} or x' }]) {
+    assert.throws(() => recordShownView('views', bad), { status: 400 });
+  }
 });
 
 test('hook scripts report over the API, and never fail without it', async () => {

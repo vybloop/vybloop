@@ -12,7 +12,7 @@ import { instance, storageMount, storageAffinity, imagePullSecrets, runtimeClass
 import { checkBindMounts } from './stack-plan.js';
 import { capabilities } from './sessions.js';
 import { kubectl, getOrNull, listPods, selector } from './kubectl.js';
-import { runStackPod, deletePod, deletePodAndService, podPortsOf, podState, setPodAccess } from './stacks.js';
+import { runStackPod, deletePod, deletePodAndService, podPortsOf, podState, setPodAccess, parseLogLine } from './stacks.js';
 import { TranslateError } from './compose.js';
 import { quotaMessage } from './resources.js';
 
@@ -123,7 +123,7 @@ export async function releaseUp(id, dir, n, buf) {
       plan = await releasePlan(id, dir, n);
     } catch (err) {
       buf.add(`[loop] ${err.message}`);
-      if (isTranslateError(err)) buf.add('[loop] (the Stack manifest view shows how the dev compose file translates)');
+      if (isTranslateError(err)) buf.add(`[loop] (GET /api/projects/${id}/stack-manifest shows how the dev compose file translates)`);
       throw err;
     }
     buf.add(`[loop] Release stack: ${plan.pod.spec.containers.map(c => c.name).join(', ')} (HOST_PORT=${getReleasePort(id)})`);
@@ -170,16 +170,16 @@ export async function releasePorts(id) {
   return podPortsOf(await releasePod(id), getReleasePort(id));
 }
 
-// The last `tail` lines of every container, as "<service> | <line>".
+// The last `tail` lines of every container, oldest first: [{ time, service, msg }].
 export async function releaseLogs(id, tail = 500) {
   try {
     const pod = await releasePod(id);
     if (!pod) return [];
-    const out = await kubectl(['logs', pod.metadata.name, '--all-containers', '--prefix', `--tail=${tail}`, '--max-log-requests=20']);
-    return out.split('\n').filter(Boolean).map(l => {
-      const m = l.match(/^\[pod\/[^/]+\/([^\]]+)\] (.*)$/);
-      return m ? `${m[1]} | ${m[2]}` : l;
-    });
+    const out = await kubectl(['logs', pod.metadata.name, '--all-containers', '--prefix', '--timestamps', `--tail=${tail}`, '--max-log-requests=20']);
+    // kubectl prints one container after another.
+    return out.split('\n').map(parseLogLine).filter(Boolean)
+      .map(l => ({ ...l, time: l.time ?? '' }))
+      .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
   } catch {
     return [];
   }

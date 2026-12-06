@@ -1,7 +1,11 @@
-// Files shared by an inner `claude-inner` agent into the web UI — screenshots,
-// build artifacts, whole app bundles (a directory is archived on the way in).
+// What an agent showed the user in the web UI (loop-api.js show): files —
+// screenshots, build artifacts, whole app bundles (a directory is archived on
+// the way in) — and views: the Logs or Metrics page with filters set. A view
+// entry holds the filters only. The agent never gets what the view shows, so
+// showing the release's logs needs no approval (reading them does:
+// agent-access.js).
 //
-// The share tool uploads the file over the sandbox API (sandbox-api.js), and
+// The client uploads the file over the sandbox API (sandbox-api.js), and
 // storeSharedFile() writes it under `/claudeconfig/shared-files/<projectId>/`.
 // The backend owns the metadata index so the tool script can stay dumb.
 import {
@@ -12,6 +16,7 @@ import { createWriteStream, unlinkSync } from 'fs';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { API_CLIENT_PATH } from './sandbox-client.js';
+import { RANGES } from './log-history.js';
 
 // Overridable for tests, like LOOP_DB_PATH.
 const ROOT = process.env.LOOP_SHARED_FILES_ROOT || '/claudeconfig/shared-files';
@@ -21,6 +26,8 @@ const TOOL_PATH = '/claudeconfig/loop-share.sh';
 // The old image-only tool name, removed at startup.
 const LEGACY_TOOL_PATH = '/claudeconfig/loop-share-image.sh';
 const MAX_PER_PROJECT = 50;
+// Views are counted apart, so showing many never pushes files out.
+const MAX_VIEWS = 20;
 // Artifacts can be big; past this many bytes per project the oldest entries are
 // dropped. The newest entry is always kept, however large.
 const MAX_BYTES_PER_PROJECT = 2 * 1024 ** 3;
@@ -39,34 +46,12 @@ export function installShareTool() {
 // The share tool's text (exported for tests).
 export function shareToolScript() {
   return `#!/bin/sh
-# Share a file or directory with the Loop web UI: loop-share <path> [caption...]
-# A directory is archived (zip, or tar.gz when zip is missing) before sharing.
-set -e
-src="$1"
-if [ -z "$src" ]; then echo "usage: loop-share <file-or-directory> [caption...]" >&2; exit 2; fi
-if [ ! -e "$src" ]; then echo "loop-share: no such file or directory: $src" >&2; exit 1; fi
-shift
-caption="$*"
-tmp="\$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
-if [ -d "$src" ]; then
-  src="\$(cd "$src" && pwd)"
-  parent="\$(dirname "$src")"
-  base="\$(basename "$src")"
-  if command -v zip >/dev/null 2>&1; then
-    name="$base.zip"
-    (cd "$parent" && zip -qry - "$base") > "$tmp/upload"
-  else
-    name="$base.tar.gz"
-    tar -czf "$tmp/upload" -C "$parent" "$base"
-  fi
-  upload="$tmp/upload"
-else
-  name="\$(basename "$src")"
-  upload="$src"
-fi
-node ${API_CLIENT_PATH} share "$upload" "$name" "$caption"
-echo "Shared \$name with the Loop UI."
+# Show a file or directory to the user: loop-share <path> [caption...]
+# Kept for agents that were told about it; new ones use loop-api.js show.
+if [ -z "$1" ]; then echo "usage: loop-share <file-or-directory> [caption...]" >&2; exit 2; fi
+src="$1"; shift
+case "$src" in /*|./*|../*) ;; *) src="./$src" ;; esac
+exec node ${API_CLIENT_PATH} show "$src" "$@"
 `;
 }
 
@@ -132,7 +117,9 @@ function recordSharedFile({ projectId, file, name, caption }) {
     createdAt: new Date().toISOString(),
   };
 
-  const entries = [entry, ...readIndex(projectId).filter(e => e.file !== safe)];
+  const all = readIndex(projectId).filter(e => e.file !== safe);
+  const views = all.filter(e => e.view);
+  const entries = [entry, ...all.filter(e => !e.view)];
   // Keep the list bounded by count and total size; drop the oldest off the end.
   let keep = Math.min(entries.length, MAX_PER_PROJECT);
   let bytes = 0;
@@ -143,8 +130,34 @@ function recordSharedFile({ projectId, file, name, caption }) {
   for (const stale of entries.splice(keep)) {
     try { rmSync(join(projectDir(projectId), stale.file), { force: true }); } catch {}
   }
-  writeIndex(projectId, entries);
+  writeIndex(projectId, newestFirst([...entries, ...views]));
   return entry;
+}
+
+const newestFirst = entries => entries.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+
+const bad = message => Object.assign(new Error(message), { status: 400 });
+
+// Record a view the agent shows: { what: 'logs' | 'metrics', kind, q, range,
+// name, caption } (name: a metric). Showing the same view again moves it up.
+// `file` is only its id here.
+export function recordShownView(projectId, { what, kind, q = '', range = '', name = '', caption = '' }) {
+  if (what !== 'logs' && what !== 'metrics') throw bad('what is logs or metrics');
+  if (kind !== 'dev' && kind !== 'release') throw bad('kind is dev or release');
+  if (range && !RANGES[range] && !(what === 'logs' && range === 'live')) throw bad(`range is one of ${Object.keys(RANGES).join(', ')}`);
+  if (q.length > 200) throw bad('That search is too long.');
+  if (name && !/^[a-zA-Z_:][a-zA-Z0-9_:]{0,199}$/.test(name)) throw bad('That isn\'t a metric name.');
+  const view = what === 'logs' ? { kind, range, q } : { kind, range, name };
+  const entry = { file: stamp(), name: what, kind: what, view, caption: String(caption).slice(0, 500), size: 0, createdAt: new Date().toISOString() };
+  const all = readIndex(projectId);
+  const same = e => e.kind === what && JSON.stringify(e.view) === JSON.stringify(view);
+  const views = [entry, ...all.filter(e => e.view && !same(e))].slice(0, MAX_VIEWS);
+  writeIndex(projectId, newestFirst([...views, ...all.filter(e => !e.view)]));
+  return entry;
+}
+
+function stamp() {
+  return `${Date.now()}${String(process.hrtime.bigint() % 1000000n).padStart(6, '0')}`;
 }
 
 // Store a file uploaded over the sandbox API (`readable` is the request body,
@@ -154,8 +167,7 @@ function recordSharedFile({ projectId, file, name, caption }) {
 export async function storeSharedFile(projectId, readable, { name, caption, size }) {
   if (!projectId) return null;
   const ext = extname(basename(name)).slice(1).replace(/[^A-Za-z0-9]/g, '').slice(0, 16);
-  const stamp = `${Date.now()}${String(process.hrtime.bigint() % 1000000n).padStart(6, '0')}`;
-  const file = safeFile(`${stamp}${ext ? `.${ext}` : ''}`);
+  const file = safeFile(`${stamp()}${ext ? `.${ext}` : ''}`);
   mkdirSync(projectDir(projectId), { recursive: true });
   const full = join(projectDir(projectId), file);
   const part = `${full}.part`;
@@ -181,7 +193,7 @@ export async function storeSharedFile(projectId, readable, { name, caption, size
 // Newest first.
 export function listSharedFiles(projectId) {
   return readIndex(projectId)
-    .filter(e => existsSync(join(projectDir(projectId), e.file)))
+    .filter(e => e.view || existsSync(join(projectDir(projectId), e.file)))
     .map(withKind);
 }
 

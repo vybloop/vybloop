@@ -9,6 +9,7 @@ class LoopVolumesDialog extends LitElement {
   static properties = {
     // Id of the project in view, if any — its volumes are listed first.
     projectId: { attribute: false },
+    embedded: { type: Boolean, reflect: true },
     _volumes: { state: true },
     _loading: { state: true },
     _error: { state: true },
@@ -178,6 +179,13 @@ class LoopVolumesDialog extends LitElement {
       color: var(--del);
       word-break: break-word;
     }
+    /* On the Setup page: no dialog around it. */
+    :host([embedded]) .overlay { position: static; display: block; background: none; }
+    :host([embedded]) .box { width: auto; max-width: none; max-height: none; background: none; border: 0; box-shadow: none; }
+    :host([embedded]) .head { display: none; }
+    :host([embedded]) .hint { padding: 0 0 14px; border: 0; font-size: 13px; color: var(--fg-2); max-width: 760px; }
+    :host([embedded]) .body { padding: 0; margin: 0 -8px; overflow: visible; }
+    :host([embedded]) .body { max-width: 860px; }
   `;
 
   constructor() {
@@ -257,6 +265,8 @@ class LoopVolumesDialog extends LitElement {
     const byProject = new Map();
     for (const v of this._volumes) {
       const key = v.project ?? '';
+      // The Setup page is about its own project; the home screen lists them all.
+      if (this.embedded && key !== this.projectId) continue;
       if (!byProject.has(key)) byProject.set(key, []);
       byProject.get(key).push(v);
     }
@@ -320,21 +330,23 @@ class LoopVolumesDialog extends LitElement {
 
   render() {
     return html`
-      <div class="overlay" @click=${(e) => e.target === e.currentTarget && this._close()}>
-        <div class="box" role="dialog" aria-label="Volumes">
+      <div class="overlay" @click=${(e) => !this.embedded && e.target === e.currentTarget && this._close()}>
+        <div class="box" role=${this.embedded ? 'region' : 'dialog'} aria-label="Volumes">
           <div class="head">
             <span class="title">Volumes</span>
             <button class="icon-btn" title="Refresh" ?disabled=${this._loading} @click=${this._load}>${iconRefresh}</button>
             <button class="icon-btn" title="Close" @click=${this._close}>${iconClose}</button>
           </div>
           <div class="hint">
-            Deleting a volume wipes its data. Compose recreates it empty on the next Run.
-            Volumes in use by a running project can't be deleted — stop the project first.
+            ${this.embedded
+              ? "Dev's volumes. Deleting one wipes its data; it comes back empty on the next run. Stop dev to delete one in use. The release has its own, which aren't listed here."
+              : html`Deleting a volume wipes its data. Compose recreates it empty on the next Run.
+            Volumes in use by a running project can't be deleted — stop the project first.`}
           </div>
           <div class="body">
             ${this._error ? html`<div class="error">${this._error}</div>`
               : this._loading && this._volumes.length === 0 ? html`<div class="empty">Loading…</div>`
-              : this._volumes.length === 0 ? html`<div class="empty">No volumes.</div>`
+              : this._groups.length === 0 ? html`<div class="empty">No volumes.</div>`
               : this._groups.map(g => this._renderGroup(g))}
           </div>
         </div>

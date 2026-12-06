@@ -31,7 +31,7 @@
 //       exported commit plus its .env) as release n, replacing the running one
 //   releaseDown(id); releaseState(id) -> { state: stopped | starting |
 //       running | crashing | failed | stopping, release: n | null }
-//   releasePorts(id) -> as stackPorts; releaseLogs(id, tail) -> [line]
+//   releasePorts(id) -> as stackPorts; releaseLogs(id, tail) -> [{ time, service, msg }]
 //   setReleaseAccess(id, access)
 // Storage
 //   listVolumes() -> [{ name, createdAt, project, projectLabel, containers, inUse }]

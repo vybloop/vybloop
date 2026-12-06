@@ -115,21 +115,20 @@ export function createResourceHistory({ url, tokenFile = '', fetch: doFetch = fe
   }
 
   return {
-    // { range, step, from, points, since, kinds: [{ kind, cpu, mem, restarts, ooms }], net: { rx, tx } }
-    // Times in ms. Arrays have one value per step, null where there was no
+    // { range, step, from, points, since, kinds: [{ kind, cpu, mem, rx, tx, restarts, ooms }], net: { rx, tx } }
+    // (each kind has its own rx and tx too; net is their sum.) Times in ms. Arrays have one value per step, null where there was no
     // sample; `since` is the first step with any (null: none).
     async project(id, rangeName = '24h') {
       const opts = window(rangeName);
       const { start, step, points } = opts;
       const sel = `{project=${promString(id)}}`;
       const byKind = m => `sum by (kind) (avg_over_time(${m}${sel}[${step}s]))`;
-      const total = m => `sum(avg_over_time(${m}${sel}[${step}s]))`;
       const events = m => `sum by (kind) (sum_over_time(${m}${sel}[${step}s]))`;
       const [cpu, mem, rx, tx, restarts, ooms] = await Promise.all([
         range(byKind('loop_cpu_usage_cores'), opts),
         range(byKind('loop_memory_usage_bytes'), opts),
-        range(total('loop_network_receive_bytes_per_second'), opts),
-        range(total('loop_network_transmit_bytes_per_second'), opts),
+        range(byKind('loop_network_receive_bytes_per_second'), opts),
+        range(byKind('loop_network_transmit_bytes_per_second'), opts),
         range(events('loop_container_restarts'), opts),
         range(events('loop_oom_kills'), opts),
       ]);
@@ -138,8 +137,10 @@ export function createResourceHistory({ url, tokenFile = '', fetch: doFetch = fe
       const kinds = KINDS.filter(k => present.has(k)).map(kind => ({
         kind, cpu: cpu.get(kind) ?? empty(), mem: mem.get(kind) ?? empty(),
         restarts: restarts.get(kind) ?? empty(), ooms: ooms.get(kind) ?? empty(),
+        rx: rx.get(kind) ?? empty(), tx: tx.get(kind) ?? empty(),
       }));
-      const net = { rx: [...rx.values()][0] ?? empty(), tx: [...tx.values()][0] ?? empty() };
+      const total = m => empty().map((_, i) => [...m.values()].reduce((a, v) => (v[i] === null ? a : (a ?? 0) + v[i]), null));
+      const net = { rx: total(rx), tx: total(tx) };
       const any = i => kinds.some(k => k.cpu[i] !== null || k.mem[i] !== null);
       let first = null;
       for (let i = 0; i < points; i++) if (any(i)) { first = i; break; }

@@ -1,5 +1,5 @@
 // A project's compose file as the k8s runtime would run it: parse, then
-// translate. Shared by stack start-up and the "Stack manifest" view.
+// translate. Shared by stack start-up and GET …/stack-manifest.
 import { realpathSync } from 'fs';
 import { relative, isAbsolute } from 'path';
 import { composeEnv, getHostNetwork } from '../../data.js';

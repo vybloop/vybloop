@@ -1,17 +1,20 @@
-import { LitElement, html, css, unsafeCSS } from 'lit';
+import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './loop-top-bar.js';
 import './loop-status-bar.js';
-import './loop-release-dialog.js';
-import { logHistoryEnabled } from './loop-log-history-dialog.js';
+import './loop-logs-view.js';
+import './loop-metrics-view.js';
+import './loop-release-page.js';
+import './loop-setup-page.js';
 import './loop-agent-access.js';
+import { PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './project-views.js';
 import {
-  iconArrowLeft, iconPlay, iconStop, iconRefresh,
+  iconArrowLeft, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
-  iconBranch, iconChevron, iconPencil, iconSend, iconMore, iconPlus, iconTrash
+  iconBranch, iconChevron, iconPencil, iconSend, iconMore, iconPlus, iconTrash, iconClose
 } from './icons.js';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -86,6 +89,10 @@ const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'b
 
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'oga', 'opus', 'flac', 'm4a', 'aac', 'weba']);
 
+// Files the agent shows that are previewed as text, up to this size.
+const TEXT_EXTENSIONS = new Set(['txt', 'log', 'csv', 'tsv', 'json', 'md', 'yaml', 'yml', 'toml', 'xml', 'sql', 'diff', 'patch', 'js', 'ts', 'py', 'sh', 'css', 'html']);
+const MAX_TEXT_PREVIEW = 256 * 1024;
+
 const _isMac = /Macintosh|MacIntel/.test(navigator.userAgent);
 const _modKey = _isMac ? '⌘' : 'Ctrl-';
 
@@ -95,7 +102,6 @@ class LoopProjectScreen extends LitElement {
     // Release summary (GET /api/projects/:id/release, then SSE 'release'), for
     // projects with a compose file; workstreams don't deploy.
     _release: { state: true },
-    _releaseOpen: { state: true },
     _files: { state: true },
     _running: { state: true },
     _stopping: { state: true },
@@ -125,11 +131,24 @@ class LoopProjectScreen extends LitElement {
     _openImages: { state: true },
     _dialog: { state: true },
     _ports: { state: true },
-    _logEmpty: { state: true },
-    _logHistory: { state: true },
+    // Which page: 'work' | 'logs' | 'metrics' | 'release' | 'setup' (?view=).
+    _mode: { state: true },
+    _config: { state: true },
+    // What Logs and Metrics show, shared by both: { app, range, q, metric }.
+    // While the agent's filters are on, _mine holds the user's.
+    _view: { state: true },
+    _mine: { state: true },
+    // Beside the agent on Work: { open, tab, tabs }; a tab is 'logs',
+    // 'metrics' or 'shown:<file>' (something the agent showed).
+    _pane: { state: true },
+    _paneMenu: { state: true }, // '' | 'add' | 'shown'
+    _offer: { state: true }, // shown by the agent, waiting for the user
+    _shownText: { state: true },
+    _agentDocked: { state: true }, // the agent beside Logs and Metrics
+    _sidebarOpen: { state: true },
+    _rightWidth: { state: true },
     _agentPending: { state: true },
     _agentRead: { state: true },
-    _logHistoryOpen: { state: true },
     _dragOverFiles: { state: true },
     _dropTargetDir: { state: true },
     _draggingPath: { state: true },
@@ -159,7 +178,6 @@ class LoopProjectScreen extends LitElement {
     _creatingWorkstream: { state: true },
     _deletingWorkstream: { state: true },
     _sharedFiles: { state: true },
-    _sharedPanelOpen: { state: true },
     _lightbox: { state: true },
     _sidebarWidth: { state: true },
   };
@@ -235,137 +253,6 @@ class LoopProjectScreen extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 8px;
-    }
-    .run-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .run-btn {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      height: 34px;
-      border: none;
-      border-radius: var(--radius);
-      font-size: 13px;
-      font-weight: 600;
-      font-family: var(--font-sans);
-      cursor: pointer;
-      transition: opacity 0.12s, background 0.12s;
-    }
-    .run-btn.idle {
-      background: var(--accent);
-      color: var(--accent-fg);
-    }
-    .run-btn.running {
-      background: oklch(0.72 0.18 25 / 0.15);
-      color: var(--del);
-      border: 1px solid oklch(0.72 0.18 25 / 0.3);
-    }
-    .run-btn:hover { opacity: 0.85; }
-    .run-btn-pulse {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: currentColor;
-      animation: pulseDot 2s ease-in-out infinite;
-    }
-    .server-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      background: var(--bg-2);
-      border: 1px solid var(--line-soft);
-      border-radius: var(--radius-sm);
-      padding: 6px 10px;
-      text-decoration: none;
-      cursor: pointer;
-      transition: background 0.12s, border-color 0.12s;
-    }
-    .server-bar:hover {
-      background: var(--bg-3);
-      border-color: var(--accent);
-    }
-    .server-bar-icon {
-      color: var(--fg-3);
-      display: flex;
-      align-items: center;
-    }
-    .server-bar:hover .server-bar-icon { color: var(--fg-1); }
-    .server-info {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 12px;
-      color: var(--fg-2);
-    }
-    .server-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--add);
-      animation: pulseDot 2s ease-in-out infinite;
-    }
-    .server-dot.starting {
-      background: oklch(0.85 0.18 90);
-    }
-    .server-bar-starting {
-      cursor: default;
-    }
-    .release-bar { flex: 1; min-width: 0; }
-    .release-bar .server-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .server-dot.off { background: var(--fg-3); animation: none; }
-    .release-btn {
-      height: 30px;
-      padding: 0 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--line-soft);
-      background: var(--bg-2);
-      color: var(--fg-1);
-      font: inherit;
-      font-size: 12px;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .release-btn:hover { background: var(--bg-3); color: var(--fg-0); }
-    .stale-badge {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 10px;
-      background: oklch(0.78 0.14 80 / 0.12);
-      border: 1px solid oklch(0.78 0.14 80 / 0.3);
-      border-radius: var(--radius-sm);
-      font-size: 11px;
-      color: var(--warn);
-      line-height: 1.3;
-    }
-    .stale-badge svg {
-      flex-shrink: 0;
-    }
-    .build-error {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 10px;
-      background: oklch(0.72 0.18 25 / 0.1);
-      border: 1px solid oklch(0.72 0.18 25 / 0.3);
-      border-radius: var(--radius-sm);
-      font-size: 11px;
-      color: var(--del);
-      line-height: 1.4;
-      cursor: pointer;
-    }
-    .build-error:hover {
-      background: oklch(0.72 0.18 25 / 0.18);
-    }
-    .server-link {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--accent);
     }
     .icon-btn-sm {
       display: flex;
@@ -924,205 +811,90 @@ class LoopProjectScreen extends LitElement {
       color: var(--accent);
       border-bottom-color: var(--accent);
     }
-    .connection-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 11px;
-      font-weight: 500;
-      padding: 3px 9px;
-      border-radius: 100px;
-      background: oklch(0.78 0.16 145 / 0.1);
-      color: var(--add);
-      border: 1px solid oklch(0.78 0.16 145 / 0.2);
+    /* Pages: the rail, the agent column, and what's beside it. The agent
+       column is never removed or moved in the DOM (its terminals would have to
+       start over): the page's order and width are CSS. */
+    .rail {
+      width: 72px; flex: none; padding: 10px 6px; display: flex; flex-direction: column; gap: 4px;
+      background: var(--bg-1); border-right: 1px solid var(--line-soft); overflow-y: auto;
     }
-    .connection-chip .dot {
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: currentColor;
-      animation: pulseDot 2s ease-in-out infinite;
+    .rail button {
+      display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 0 8px; border: 0; border-radius: var(--radius);
+      background: transparent; color: var(--fg-2); font: 500 11.5px var(--font-sans); cursor: pointer; position: relative;
     }
-    .idle-chip {
-      background: var(--bg-3);
-      color: var(--fg-3);
-      border-color: var(--line-soft);
+    .rail button:hover { color: var(--fg-0); background: var(--bg-2); }
+    .rail button[aria-current] { color: var(--accent); background: var(--accent-soft); }
+    .rail .asks { position: absolute; top: 7px; right: 14px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+    .layout > .main-area { order: 1; }
+    .layout > .right-resizer { order: 2; }
+    .layout > .side { order: 3; }
+    .layout.page > .sidebar, .layout.page > .sidebar-resizer { display: none; }
+    .layout.page > .main-area { order: 3; border-left: 1px solid var(--line); }
+    .layout.page > .side { order: 1; }
+    .layout > .fixed { flex: 0 0 auto; }
+    .side { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg-1); position: relative; }
+    .side.pane { border-left: 1px solid var(--line); }
+    .side > loop-logs-view, .side > loop-metrics-view, .side > loop-release-page, .side > loop-setup-page { flex: 1; }
+    .icon-btn-bar {
+      width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+      border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-2); cursor: pointer;
     }
-    .idle-chip .dot {
-      background: currentColor;
-      animation: none;
-      opacity: 0.5;
+    .icon-btn-bar:hover, .text-btn:hover { background: var(--bg-3); color: var(--fg-0); }
+    .text-btn {
+      height: 28px; flex: none; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: var(--radius-sm); padding: 0 8px;
+      background: transparent; color: var(--fg-1); font: 12.5px var(--font-sans); cursor: pointer; text-decoration: none; white-space: nowrap;
     }
+    .text-btn.framed { border: 1px solid var(--line); }
+    .text-btn.primary { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+    .pane-bar { display: flex; align-items: center; gap: 2px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--line-soft); flex: none; min-height: 33px; }
+    .pane-bar .tabs { flex: 0 1 auto; }
+    .pane-bar .spacer { flex: 1; }
+    .new-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-left: 6px; vertical-align: 1px; }
+    .menu-anchor { position: relative; flex: none; }
+    .pane-menu {
+      position: absolute; top: calc(100% + 4px); right: 0; z-index: 40; width: 300px; max-width: 80vw; max-height: 60vh; overflow-y: auto;
+      padding: 6px; background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px oklch(0 0 0 / 0.45);
+      display: flex; flex-direction: column;
+    }
+    .pane-menu.small { width: 140px; right: auto; left: 0; }
+    .menu-row { display: flex; align-items: center; border-radius: var(--radius-sm); }
+    .menu-row:hover { background: var(--bg-3); }
+    .menu-pick { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--fg-0); font: 13px var(--font-sans); text-align: left; padding: 8px 10px; cursor: pointer; }
+    .menu-pick span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .menu-pick .sub { font-size: 12px; color: var(--fg-2); }
+    .menu-clear { margin-top: 4px; border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--fg-2); font: 13px var(--font-sans); text-align: left; padding: 10px 10px 6px; cursor: pointer; }
+    .menu-clear:hover { color: var(--fg-0); }
+    .offer {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 14px; flex: none;
+      background: var(--bg-2); border-bottom: 1px solid var(--line-soft); font-size: 13px; color: var(--fg-1);
+    }
+    .offer > span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+    .offer b { font-weight: 500; color: var(--fg-0); }
+    .shown { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 20px; display: flex; flex-direction: column; gap: 12px; background: var(--bg-0); font-size: 13px; }
+    .shown-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--fg-0); }
+    .shown-head .size { color: var(--fg-2); }
+    .shown img { max-width: 100%; align-self: flex-start; cursor: zoom-in; background: var(--bg-2); }
+    .shown pre { margin: 0; font: 12px/1.6 var(--font-mono); color: var(--fg-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-    /* Shared files panel — screenshots and artifacts the inner agent pushed to the UI */
-    .shared-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      background: var(--bg-3);
-      border: 1px solid var(--line-soft);
-      color: var(--fg-2);
-      border-radius: 100px;
-      padding: 3px 9px;
-      margin-right: 8px;
-      cursor: pointer;
-      font-family: var(--font-sans);
-      transition: color 0.12s, border-color 0.12s;
+    /* Dev and the release, in the top bar (on a phone, the project tab) */
+    .envs { display: flex; flex-wrap: wrap; gap: 8px; }
+    .env { display: flex; align-items: stretch; height: 34px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2); overflow: hidden; font-size: 13px; }
+    .env button, .env a {
+      display: flex; align-items: center; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--fg-1);
+      font: 13px var(--font-sans); padding: 0 10px; cursor: pointer; text-decoration: none; white-space: nowrap;
     }
-    .shared-toggle:hover {
-      color: var(--fg-0);
-      border-color: var(--accent);
-    }
-    .shared-panel {
-      width: 320px;
-      flex-shrink: 0;
-      background: var(--bg-0);
-      border-left: 1px solid var(--line-soft);
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .shared-panel-head {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--line-soft);
-      flex-shrink: 0;
-    }
-    .shared-panel-title {
-      flex: 1;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--fg-1);
-      letter-spacing: 0.02em;
-    }
-    .shared-panel-action {
-      background: none;
-      border: none;
-      color: var(--fg-3);
-      font-size: 11px;
-      font-family: var(--font-sans);
-      cursor: pointer;
-      padding: 2px 4px;
-      transition: color 0.12s;
-    }
-    .shared-panel-action:hover { color: var(--fg-1); }
-    .shared-panel-close {
-      display: flex;
-      background: none;
-      border: none;
-      color: var(--fg-3);
-      cursor: pointer;
-      padding: 2px;
-      transition: color 0.12s;
-    }
-    .shared-panel-close:hover { color: var(--fg-0); }
-    .shared-panel-body {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .shared-empty {
-      font-size: 12px;
-      color: var(--fg-3);
-      line-height: 1.6;
-      padding: 8px 2px;
-    }
-    .shared-empty code {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--fg-2);
-      word-break: break-all;
-    }
-    .shared-card {
-      border: 1px solid var(--line-soft);
-      border-radius: var(--radius-sm);
-      background: var(--bg-1);
-      overflow: hidden;
-    }
-    .shared-thumb {
-      display: block;
-      width: 100%;
-      max-height: 220px;
-      object-fit: contain;
-      background: var(--bg-2);
-      cursor: zoom-in;
-    }
-    .shared-file {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 12px 10px;
-      color: var(--fg-2);
-      text-decoration: none;
-      background: var(--bg-2);
-      transition: color 0.12s;
-    }
-    .shared-file:hover { color: var(--fg-0); }
-    .shared-file svg { flex-shrink: 0; }
-    .shared-file-name {
-      flex: 1;
-      min-width: 0;
-      font-size: 12px;
-      font-family: var(--font-mono);
-      color: var(--fg-1);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .shared-file-size {
-      font-size: 11px;
-      color: var(--fg-3);
-      flex-shrink: 0;
-    }
-    .shared-meta {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
-      border-top: 1px solid var(--line-soft);
-    }
-    .shared-name {
-      flex: 1;
-      min-width: 0;
-      font-size: 11px;
-      font-family: var(--font-mono);
-      color: var(--fg-2);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .shared-time {
-      font-size: 10px;
-      color: var(--fg-3);
-      flex-shrink: 0;
-    }
-    .shared-del {
-      display: flex;
-      background: none;
-      border: none;
-      color: var(--fg-3);
-      cursor: pointer;
-      padding: 1px;
-      flex-shrink: 0;
-      transition: color 0.12s;
-    }
-    .shared-del:hover { color: var(--del); }
-    a.shared-del:hover { color: var(--accent); }
-    .shared-caption {
-      padding: 0 8px 8px;
-      font-size: 12px;
-      color: var(--fg-2);
-      line-height: 1.45;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
+    .env > :first-child { border-left: 0; gap: 7px; padding-left: 12px; }
+    .env button:hover:not(:disabled), .env a:hover { background: var(--bg-3); color: var(--fg-0); }
+    .env b { font-weight: 600; color: var(--fg-0); }
+    .env .go { color: var(--accent); font-weight: 600; }
+    .env .stale { color: var(--warn); }
+    .env-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: none; }
+    .env-dot.on { background: var(--add); }
+    .env-dot.busy { background: var(--warn); animation: pulseDot 2s ease-in-out infinite; color: var(--warn); }
+    .env-dot.bad { background: var(--del); }
+    .repo-slot { display: contents; }
+    @media (max-width: 1320px) { .repo-slot { display: none; } }
+
     .audio-preview {
       display: flex;
       flex: 1;
@@ -1279,6 +1051,7 @@ class LoopProjectScreen extends LitElement {
     #xterm-container,
     #xterm-shell-container {
       flex: 1;
+      min-width: 0; /* shrinks with the column, not with what it holds */
       min-height: 0;
       /* Touch drags are turned into wheel scrolling by _attachTouchScroll; the
          browser must not start its own pan (or pull-to-refresh) first, since a
@@ -1560,65 +1333,20 @@ class LoopProjectScreen extends LitElement {
       .sidebar.as-tab .commit-box {
         padding: 10px;
       }
-      /* No room for a second column on a phone: float the panel over the tab. */
-      .shared-panel {
-        position: absolute;
-        top: 0;
-        right: 0;
-        bottom: 0;
-        width: min(88vw, 340px);
-        z-index: 60;
-        box-shadow: -8px 0 24px oklch(0 0 0 / 0.35);
+      .layout { flex-direction: column; }
+      .rail {
+        order: 9; width: auto; flex-direction: row; gap: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+        border-right: 0; border-top: 1px solid var(--line-soft);
       }
+      .rail button { flex: 1; min-width: 0; gap: 3px; padding: 7px 0 5px; }
+      .rail button[aria-current] { background: transparent; }
+      .rail .asks { right: calc(50% - 16px); top: 4px; }
+      .layout.page > .main-area { border-left: 0; }
+      .side.pane { border-left: 0; }
+      .text-btn, .env { height: 40px; }
+      .icon-btn-bar { width: 40px; height: 40px; }
+      .offer { order: -1; }
     }
-    /* Log view */
-    .log-view {
-      flex: 1;
-      min-height: 0;
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      background: var(--bg-0);
-    }
-    .log-pre {
-      flex: 1;
-      overflow-y: auto;
-      padding: 12px 16px;
-      margin: 0;
-      font-family: "Cascadia Code", ui-monospace, monospace;
-      font-size: 12px;
-      line-height: 1.6;
-      color: var(--fg-1);
-      white-space: pre-wrap;
-      word-break: break-all;
-    }
-    .log-empty {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--fg-3);
-      font-size: 13px;
-      font-family: var(--font-sans);
-    }
-    .log-scroll-btn {
-      position: absolute;
-      bottom: 12px;
-      right: 16px;
-      background: var(--bg-3);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      color: var(--fg-2);
-      font-size: 11px;
-      font-family: var(--font-sans);
-      padding: 4px 10px;
-      cursor: pointer;
-      z-index: 5;
-      transition: background 0.1s;
-    }
-    .log-scroll-btn:hover { background: var(--bg-2); }
-    .log-history-btn { top: 10px; bottom: auto; right: 22px; }
-
     .md-toolbar {
       display: flex;
       align-items: center;
@@ -1728,7 +1456,7 @@ class LoopProjectScreen extends LitElement {
     }
     .input-fab {
       position: absolute;
-      bottom: 56px;
+      bottom: 76px;
       right: 16px;
       width: 48px;
       height: 48px;
@@ -1746,7 +1474,7 @@ class LoopProjectScreen extends LitElement {
     }
     .input-fab:active { transform: scale(0.93); }
     .input-fab-stop {
-      bottom: 116px;
+      bottom: 136px;
       background: oklch(0.72 0.18 25 / 0.15);
       color: var(--del);
       border: 1px solid oklch(0.72 0.18 25 / 0.3);
@@ -2013,12 +1741,17 @@ class LoopProjectScreen extends LitElement {
     this._mdShown = null;               // { path, versionId } currently in .md-preview
     this._ports = [];
     this._dialog = null;    // null | { type, ...data }
-    this._logLines = [];
-    this._logAutoScroll = true;
-    this._logUpdated = false;
-    this._logSse = null;
-    this._logReconnectTimer = null;
-    this._logEmpty = true;
+    this._mode = this._modeFromUrl();
+    this._config = {};
+    this._view = { ...savedChoice(), q: '', metric: '' };
+    this._mine = null;
+    this._pane = { open: false, tab: 'logs', tabs: ['logs'] };
+    this._paneMenu = '';
+    this._offer = null;
+    this._shownText = new Map();
+    this._agentDocked = this._loadPref('agentDocked', true);
+    this._sidebarOpen = this._loadPref('sidebarOpen', true);
+    this._rightWidth = this._loadPref('rightWidth', {}); // { pane, dock } px
     this._dragOverFiles = false;
     this._dropTargetDir = null;
     this._draggingPath = null;
@@ -2047,8 +1780,7 @@ class LoopProjectScreen extends LitElement {
     this._wsMenuOpen = false;
     this._creatingWorkstream = false;
     this._deletingWorkstream = false;
-    this._sharedFiles = [];    // [{ file, name, kind, caption, size, createdAt }] — newest first
-    this._sharedPanelOpen = false;
+    this._sharedFiles = [];    // [{ file, name, kind, caption, size, createdAt, view? }] — what the agent showed, newest first
     this._lightbox = null;     // null | shared image entry shown full-screen
     this._sidebarWidth = this._loadSidebarWidth();
     this._connectedProjectId = null;
@@ -2074,7 +1806,13 @@ class LoopProjectScreen extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    logHistoryEnabled().then(on => { this._logHistory = on; });
+    loopConfig().then(c => { this._config = c; });
+    this._onPopState = () => { this._mode = this._modeFromUrl(); };
+    window.addEventListener('popstate', this._onPopState);
+    this._onMenuOutside = (e) => {
+      if (this._paneMenu && !e.composedPath().some(n => n.classList?.contains('menu-anchor'))) this._paneMenu = '';
+    };
+    document.addEventListener('click', this._onMenuOutside);
     this._mq.addEventListener('change', this._mqHandler);
     this._visibilityHandler = () => {
       if (document.visibilityState === 'visible') {
@@ -2133,6 +1871,9 @@ class LoopProjectScreen extends LitElement {
         this._loadWorkstreams();
         this._loadSharedFiles();
         this._connectSse();
+      }
+      if (reconnect || this._releaseFor !== this.project.hasCompose) {
+        this._releaseFor = this.project.hasCompose;
         this._loadRelease();
       }
       // If project arrived after firstUpdated (e.g. page refresh), #xterm-container
@@ -2151,15 +1892,6 @@ class LoopProjectScreen extends LitElement {
     if (changed.has('_running') && !this._running) {
       this._ports = [];
     }
-    if (this._logUpdated) {
-      this._logUpdated = false;
-      if (this._logAutoScroll) {
-        requestAnimationFrame(() => {
-          const el = this.shadowRoot?.querySelector('.log-pre');
-          if (el) el.scrollTop = el.scrollHeight;
-        });
-      }
-    }
     if (changed.has('_activeTab')) {
       const prevTab = changed.get('_activeTab');
       // Save view state for the tab we're leaving
@@ -2170,20 +1902,6 @@ class LoopProjectScreen extends LitElement {
         this._diffViewStates.set(prevTab, this._monacoDiffEditor.saveViewState());
       }
 
-      if (this._activeTab === 'logs') {
-        this._connectLogs();
-        this._logAutoScroll = true;
-        requestAnimationFrame(() => {
-          const el = this.shadowRoot?.querySelector('.log-pre');
-          if (el) el.scrollTop = el.scrollHeight;
-        });
-      } else {
-        // Drop the log stream while its tab is hidden. It used to stay open for
-        // the life of the page, holding a second per-origin HTTP connection
-        // that nothing was reading; _connectLogs() re-snapshots on return, so
-        // nothing is lost by closing it.
-        this._disconnectLogs();
-      }
       if (this._activeTab === 'agent') {
         requestAnimationFrame(() => this._termFit?.fit());
       }
@@ -2238,15 +1956,20 @@ class LoopProjectScreen extends LitElement {
     }
     this._term?.reset();
     this._disposeShellTerminal();
-    this._disconnectLogs();
-    this._logLines = [];
-    this._logEmpty = true;
     this._files = [];
     this._fileTree = null;
     this._remoteStatus = null;
     this._ports = [];
     this._release = null;
-    this._releaseOpen = false;
+    this._mode = this._modeFromUrl();
+    this._view = { ...(this._mine ?? this._view), q: '', metric: '' };
+    this._mine = null;
+    this._pane = { open: false, tab: 'logs', tabs: ['logs'] };
+    this._paneMenu = '';
+    this._offer = null;
+    this._shownText = new Map();
+    this._agentPending = [];
+    this._agentRead = null;
     this._stale = false;
     this._buildError = '';
     this._commitMsg = '';
@@ -2255,7 +1978,6 @@ class LoopProjectScreen extends LitElement {
     this._claudeLink = null;
     this._dismissOsc52();
     this._sharedFiles = [];
-    this._sharedPanelOpen = false;
     this._lightbox = null;
     this._selectedFiles = new Set();
     this._expandedDirs = new Set();
@@ -2289,6 +2011,8 @@ class LoopProjectScreen extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this._mq?.removeEventListener('change', this._mqHandler);
+    window.removeEventListener('popstate', this._onPopState);
+    document.removeEventListener('click', this._onMenuOutside);
     if (this._visibilityHandler) document.removeEventListener('visibilitychange', this._visibilityHandler);
     this._agentDoneUnseen = false;
     this._setAgentBusy(false);
@@ -2296,7 +2020,6 @@ class LoopProjectScreen extends LitElement {
     if (this._searchKeyHandler) window.removeEventListener('keydown', this._searchKeyHandler);
     this._sse?.close();
     this._sse = null;
-    this._disconnectLogs();
     // updated() only rebuilds connections when the id changes, so forget the
     // one we were on — a re-attach with the same project must reconnect.
     this._connectedProjectId = null;
@@ -3564,10 +3287,10 @@ class LoopProjectScreen extends LitElement {
     this._sse.addEventListener('stale', (e) => { this._stale = JSON.parse(e.data).stale; });
     this._sse.addEventListener('shared-file', (e) => {
       const entry = JSON.parse(e.data);
-      this._sharedFiles = [entry, ...this._sharedFiles.filter(i => i.file !== entry.file)];
-      // A freshly shared file is something the agent wants seen, so pop the
-      // panel open; the user can dismiss it and it stays shut until the next one.
-      this._sharedPanelOpen = true;
+      // Showing the same view again replaces its entry.
+      const same = i => i.file === entry.file || (entry.view && i.kind === entry.kind && JSON.stringify(i.view) === JSON.stringify(entry.view));
+      this._sharedFiles = [entry, ...this._sharedFiles.filter(i => !same(i))];
+      this._onShown(entry);
     });
     // The agent asking to read its release's logs, and what it read
     // (loop-agent-access.js).
@@ -3625,6 +3348,8 @@ class LoopProjectScreen extends LitElement {
   async _deleteSharedFile(entry) {
     this._sharedFiles = this._sharedFiles.filter(i => i.file !== entry.file);
     if (this._lightbox?.file === entry.file) this._lightbox = null;
+    if (this._offer?.file === entry.file) this._offer = null;
+    this._closePaneTab(`shown:${entry.file}`);
     try {
       await fetch(this._sharedFileUrl(entry), { method: 'DELETE' });
     } catch { /* already gone from the UI */ }
@@ -3633,7 +3358,9 @@ class LoopProjectScreen extends LitElement {
   async _clearSharedFiles() {
     this._sharedFiles = [];
     this._lightbox = null;
-    this._sharedPanelOpen = false;
+    this._offer = null;
+    this._paneMenu = '';
+    for (const t of this._pane.tabs.filter(x => x.startsWith('shown:'))) this._closePaneTab(t);
     try {
       await fetch(`/api/projects/${this.project.id}/shared-files`, { method: 'DELETE' });
     } catch { /* already gone from the UI */ }
@@ -3647,68 +3374,6 @@ class LoopProjectScreen extends LitElement {
     let i = 0;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
-  }
-
-  _renderSharedPanel() {
-    if (!this._sharedPanelOpen) return '';
-    return html`
-      <div class="shared-panel">
-        <div class="shared-panel-head">
-          <span class="shared-panel-title">Shared files</span>
-          ${this._sharedFiles.length ? html`
-            <button class="shared-panel-action" @click=${this._clearSharedFiles} title="Remove all shared files">Clear</button>
-          ` : ''}
-          <button class="shared-panel-close" @click=${() => this._sharedPanelOpen = false} title="Dismiss panel">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 6 6 18M6 6l12 12"/>
-            </svg>
-          </button>
-        </div>
-        <div class="shared-panel-body">
-          ${this._sharedFiles.length === 0 ? html`
-            <div class="shared-empty">
-              Nothing shared yet. The agent can post a screenshot or a build artifact here with
-              <code>sh /claudeconfig/loop-share.sh &lt;file-or-dir&gt;</code>.
-            </div>
-          ` : this._sharedFiles.map(entry => html`
-            <div class="shared-card">
-              ${entry.kind === 'image' ? html`
-                <img
-                  class="shared-thumb"
-                  src=${this._sharedFileUrl(entry)}
-                  alt=${entry.name}
-                  loading="lazy"
-                  @click=${() => this._lightbox = entry}
-                >
-              ` : html`
-                <a class="shared-file" href=${this._sharedFileUrl(entry, { download: true })} download=${entry.name} title="Download ${entry.name}">
-                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>
-                  </svg>
-                  <span class="shared-file-name">${entry.name}</span>
-                  <span class="shared-file-size">${this._formatSize(entry.size)}</span>
-                </a>
-              `}
-              <div class="shared-meta">
-                <span class="shared-name" title=${entry.name}>${entry.kind === 'image' ? entry.name : ''}</span>
-                <span class="shared-time">${this._formatSharedTime(entry.createdAt)}</span>
-                <a class="shared-del" href=${this._sharedFileUrl(entry, { download: true })} download=${entry.name} title="Download">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>
-                  </svg>
-                </a>
-                <button class="shared-del" @click=${() => this._deleteSharedFile(entry)} title="Remove">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 6 6 18M6 6l12 12"/>
-                  </svg>
-                </button>
-              </div>
-              ${entry.caption ? html`<div class="shared-caption">${entry.caption}</div>` : ''}
-            </div>
-          `)}
-        </div>
-      </div>
-    `;
   }
 
   _formatSharedTime(iso) {
@@ -3732,38 +3397,306 @@ class LoopProjectScreen extends LitElement {
     `;
   }
 
-  _disconnectLogs() {
-    clearTimeout(this._logReconnectTimer);
-    this._logReconnectTimer = null;
-    this._logSse?.close();
-    this._logSse = null;
+  // --- Pages, and what's beside the agent ----------------------------------
+
+  _loadPref(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(`loop.${key}`)) ?? fallback; } catch { return fallback; }
   }
 
-  _connectLogs() {
-    if (this._logSse || !this.project || !this.isConnected) return;
-    this._logSse = new EventSource(`/api/projects/${this.project.id}/logs`);
-    this._logSse.addEventListener('snapshot', (e) => {
-      const text = JSON.parse(e.data);
-      this._logLines = text ? text.split('\n') : [];
-      this._logEmpty = this._logLines.length === 0;
-      this._logUpdated = true;
-      this.requestUpdate();
-    });
-    this._logSse.addEventListener('line', (e) => {
-      this._logLines.push(JSON.parse(e.data));
-      this._logEmpty = false;
-      this._logUpdated = true;
-      this.requestUpdate();
-    });
-    this._logSse.onerror = () => {
-      this._logSse?.close();
-      this._logSse = null;
-      // Reconnect after a delay — but only while the logs tab is still showing,
-      // or a closed stream would quietly resurrect itself.
-      if (this.project && this._activeTab === 'logs') {
-        this._logReconnectTimer = setTimeout(() => this._connectLogs(), 3000);
-      }
+  _savePref(key, value) {
+    try { localStorage.setItem(`loop.${key}`, JSON.stringify(value)); } catch { /* private mode */ }
+  }
+
+  _modeFromUrl() {
+    const view = new URLSearchParams(window.location.search).get('view');
+    return view in PAGES ? view : 'work';
+  }
+
+  // The pages this project has. Workstreams don't deploy.
+  get _pages() {
+    const app = this.project?.hasCompose;
+    return ['work', ...(app ? ['logs'] : []), ...(app && this._config.resourceHistory ? ['metrics'] : []), ...(this._canDeploy ? ['release'] : []), 'setup'];
+  }
+
+  get _page() { return this._pages.includes(this._mode) ? this._mode : 'work'; }
+
+  _setMode(mode) {
+    this._inputOpen = false;
+    if (mode === this._mode) return;
+    this._mode = mode;
+    window.history.pushState(window.history.state, '', window.location.pathname + (mode === 'work' ? '' : `?view=${mode}`));
+  }
+
+  // The user changed what Logs or Metrics shows: it's theirs from here on.
+  _changeView(patch) {
+    this._view = { ...this._view, ...patch };
+    this._mine = null;
+    saveChoice(this._view);
+  }
+
+  _myFilters() {
+    this._view = this._mine;
+    this._mine = null;
+  }
+
+  _openLogs(app) {
+    this._view = { ...this._view, app, q: '' };
+    this._mine = null;
+    saveChoice(this._view);
+    if (this._page === 'work' && !this._narrow) this._openPane('logs');
+    else this._setMode('logs');
+  }
+
+  _openPane(tab = this._pane.tab) {
+    const tabs = this._pane.tabs.includes(tab) ? this._pane.tabs : [...this._pane.tabs, tab];
+    this._pane = { open: true, tab, tabs };
+    this._paneMenu = '';
+    if (tab.startsWith('shown:')) this._loadShownText(tab.slice(6));
+  }
+
+  _closePaneTab(tab) {
+    const at = this._pane.tabs.indexOf(tab);
+    if (at < 0) return;
+    const tabs = this._pane.tabs.filter(t => t !== tab);
+    const next = this._pane.tab === tab ? tabs[Math.min(at, tabs.length - 1)] : this._pane.tab;
+    if (this._offer && this._tabOf(this._offer) === tab) this._offer = null;
+    this._pane = tabs.length ? { ...this._pane, tab: next, tabs } : { open: false, tab: 'logs', tabs: ['logs'] };
+  }
+
+  _tabOf(entry) { return entry.view ? entry.kind : `shown:${entry.file}`; }
+
+  // The agent showed something. With nothing beside it, it opens there; it
+  // never replaces what the user is looking at: that only gets an offer.
+  _onShown(entry) {
+    if (this._page === 'work' && !this._narrow && !this._pane.open) return this._showEntry(entry);
+    const tab = this._tabOf(entry);
+    if (!this._pane.tabs.includes(tab)) this._pane = { ...this._pane, tabs: [...this._pane.tabs, tab] };
+    this._offer = entry;
+  }
+
+  _showEntry(entry) {
+    const tab = this._tabOf(entry);
+    this._offer = null;
+    this._paneMenu = '';
+    if (entry.view) {
+      const { kind, range, q = '', name = '' } = entry.view;
+      this._mine ??= this._view;
+      const span = range || (entry.kind === 'metrics' ? this._view.range : q ? '24h' : 'live');
+      this._view = { app: kind, range: entry.kind === 'logs' && !this._config.logHistory ? 'live' : span, q: entry.kind === 'logs' ? q : '', metric: name };
+      if (this._page === entry.kind) return;
+      if (this._narrow && this._pages.includes(entry.kind)) { this._setMode(entry.kind); return; }
+    }
+    this._setMode('work');
+    this._openPane(tab);
+  }
+
+  async _loadShownText(file) {
+    const entry = this._sharedFiles.find(e => e.file === file);
+    if (!entry || entry.kind !== 'file' || this._shownText.has(file) || entry.size > MAX_TEXT_PREVIEW) return;
+    if (!TEXT_EXTENSIONS.has(entry.name.split('.').pop().toLowerCase())) return;
+    try {
+      const res = await fetch(this._sharedFileUrl(entry));
+      if (res.ok) this._shownText = new Map(this._shownText).set(file, await res.text());
+    } catch { /* it can still be downloaded */ }
+  }
+
+  _dockAgent(on) {
+    this._agentDocked = on;
+    this._savePref('agentDocked', on);
+  }
+
+  // Log lines into the agent's prompt, for the user to finish and send. They
+  // go in as one paste; a program that doesn't take pastes gets one line, so
+  // a newline can't submit it.
+  _sendToAgent(text) {
+    const term = this._term;
+    if (!term) return;
+    this._activeTab = 'agent';
+    if (this._narrow) this._setMode('work');
+    else if (this._page !== 'work') this._dockAgent(true);
+    term.paste(term.modes.bracketedPasteMode ? text : `${text.trim().replace(/\n+/g, ' / ')} `);
+    term.focus();
+  }
+
+  // The right-hand column's width: what's beside the agent on Work, the agent
+  // beside a page elsewhere.
+  get _rightKey() { return this._page === 'work' ? 'pane' : 'dock'; }
+
+  _rightPx() {
+    const left = 72 + (this._page === 'work' && this._sidebarOpen ? this._sidebarWidth : 0);
+    const room = window.innerWidth - left;
+    const want = this._rightWidth[this._rightKey] ?? (this._page === 'work' ? room * 0.52 : 440);
+    return Math.round(Math.max(300, Math.min(room - 320, want)));
+  }
+
+  _startRightResize(e) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const start = this._rightPx();
+    const key = this._rightKey;
+    const handle = e.currentTarget;
+    handle.setPointerCapture?.(e.pointerId);
+    handle.classList.add('dragging');
+    const onMove = ev => { this._rightWidth = { ...this._rightWidth, [key]: start + startX - ev.clientX }; };
+    const onUp = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      handle.classList.remove('dragging');
+      this._rightWidth = { ...this._rightWidth, [key]: this._rightPx() };
+      this._savePref('rightWidth', this._rightWidth);
     };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  }
+
+  _renderRail() {
+    const asks = this._agentPending?.length && !this._agentVisible;
+    return html`
+      <nav class="rail" aria-label="Project">
+        ${this._pages.map(p => html`
+          <button aria-current=${p === this._page ? 'page' : nothing} @click=${() => this._setMode(p)}>
+            ${PAGES[p][1]}${PAGES[p][0]}${p === 'work' && asks ? html`<span class="asks" title="The agent is asking you something"></span>` : ''}
+          </button>`)}
+      </nav>`;
+  }
+
+  // Whether the agent's column is on screen.
+  get _agentVisible() {
+    if (this._page === 'work') return !(this._narrow && this._pane.open);
+    return !this._narrow && this._agentDocked && (this._page === 'logs' || this._page === 'metrics');
+  }
+
+  _renderView(what, compact) {
+    const v = this._view;
+    const common = { agentSet: !!this._mine, agentHidden: !compact && !this._narrow && !this._agentVisible };
+    if (what === 'logs') {
+      return html`<loop-logs-view ?compact=${compact || this._narrow} .project=${this.project} .app=${v.app} .range=${v.range} .q=${v.q}
+        .release=${this._release} .history=${!!this._config.logHistory} .agentSet=${common.agentSet} .agentHidden=${common.agentHidden}
+        @view-change=${e => this._changeView(e.detail)} @my-filters=${this._myFilters}
+        @show-agent=${() => this._dockAgent(true)} @send-to-agent=${e => this._sendToAgent(e.detail.text)}></loop-logs-view>`;
+    }
+    return html`<loop-metrics-view ?compact=${compact} .project=${this.project} .app=${v.app} .range=${v.range} .metric=${v.metric}
+      .release=${this._release} .agentSet=${common.agentSet} .agentHidden=${common.agentHidden}
+      @view-change=${e => this._changeView(e.detail)} @my-filters=${this._myFilters} @show-agent=${() => this._dockAgent(true)}></loop-metrics-view>`;
+  }
+
+  _renderOffer() {
+    const e = this._offer;
+    if (!e) return '';
+    return html`<div class="offer" role="status">
+      <span>The agent opened <b>${shownTitle(e)}</b>${e.caption ? `: ${e.caption}` : ''}</span>
+      <button class="text-btn primary" @click=${() => this._showEntry(e)}>Show it</button>
+      <button class="text-btn framed" @click=${() => { this._offer = null; }}>Not now</button>
+    </div>`;
+  }
+
+  _renderShownMenu() {
+    if (!this._sharedFiles.length) return '';
+    return html`
+      <div class="menu-anchor">
+        <button class="text-btn" aria-expanded=${this._paneMenu === 'shown'} @click=${() => { this._paneMenu = this._paneMenu === 'shown' ? '' : 'shown'; }}>Shown (${this._sharedFiles.length}) ▾</button>
+        ${this._paneMenu === 'shown' ? html`
+          <div class="pane-menu" aria-label="Shown by the agent">
+            ${this._sharedFiles.map(e => html`
+              <div class="menu-row">
+                <button class="menu-pick" @click=${() => this._showEntry(e)}><span>${shownTitle(e)}</span><span class="sub">${e.caption ? `${e.caption}, ` : ''}${this._formatSharedTime(e.createdAt)}</span></button>
+                <button class="icon-btn-bar" aria-label=${`Remove ${shownTitle(e)}`} @click=${() => this._deleteSharedFile(e)}>${iconClose}</button>
+              </div>`)}
+            <button class="menu-clear" @click=${this._clearSharedFiles}>Clear the list</button>
+          </div>` : ''}
+      </div>`;
+  }
+
+  _renderShown(entry) {
+    if (!entry) return html`<div class="shown">This isn't kept any more.</div>`;
+    const text = this._shownText.get(entry.file);
+    return html`
+      <div class="shown">
+        <div class="shown-head">
+          <span>${entry.caption || entry.name}</span>
+          <span class="size">${this._formatSize(entry.size)}</span>
+          <a class="text-btn framed" href=${this._sharedFileUrl(entry, { download: true })} download=${entry.name}>Download</a>
+        </div>
+        ${entry.kind === 'image' ? html`<img src=${this._sharedFileUrl(entry)} alt=${entry.caption || entry.name} @click=${() => { this._lightbox = entry; }}>`
+          : text !== undefined ? html`<pre>${text}</pre>` : ''}
+      </div>`;
+  }
+
+  _renderPane() {
+    const { tab, tabs } = this._pane;
+    const entryOf = t => this._sharedFiles.find(e => t === `shown:${e.file}`);
+    const title = t => (t.startsWith('shown:') ? entryOf(t)?.name ?? 'Gone' : PAGES[t][0]);
+    const more = ['logs', 'metrics'].filter(v => this._pages.includes(v) && !tabs.includes(v));
+    const offered = this._offer && this._tabOf(this._offer);
+    return html`
+      <div class="pane-bar">
+        <div class="tabs">
+          ${tabs.map(t => html`
+            <div class="tab file-tab ${t === tab ? 'active' : ''}" @click=${() => (t === offered && t !== tab ? this._showEntry(this._offer) : this._openPane(t))}
+              @auxclick=${e => e.button === 1 && this._closePaneTab(t)}>
+              <span class="file-tab-name">${title(t)}</span>${t === offered ? html`<span class="new-dot"></span>` : ''}
+              ${tabs.length > 1 ? html`<span class="tab-close" @click=${e => { e.stopPropagation(); this._closePaneTab(t); }}>${iconClose}</span>` : ''}
+            </div>`)}
+        </div>
+        ${more.length ? html`
+          <div class="menu-anchor">
+            <button class="icon-btn-bar" aria-label="Add a view" @click=${() => { if (more.length === 1) this._openPane(more[0]); else this._paneMenu = this._paneMenu === 'add' ? '' : 'add'; }}>${iconPlus}</button>
+            ${this._paneMenu === 'add' ? html`<div class="pane-menu small">${more.map(v => html`<div class="menu-row"><button class="menu-pick" @click=${() => this._openPane(v)}>${PAGES[v][0]}</button></div>`)}</div>` : ''}
+          </div>` : ''}
+        <span class="spacer"></span>
+        ${this._renderShownMenu()}
+        ${this._pages.includes(tab) ? html`<button class="text-btn" @click=${() => this._setMode(tab)}>Full page</button>` : ''}
+        <button class="icon-btn-bar" aria-label="Close the view" @click=${() => { this._pane = { ...this._pane, open: false }; this._paneMenu = ''; }}>${iconClose}</button>
+      </div>
+      ${this._renderOffer()}
+      ${tab.startsWith('shown:') ? this._renderShown(entryOf(tab)) : this._renderView(tab, true)}`;
+  }
+
+  // What's beside the agent (Work), or the page.
+  _renderSide(width) {
+    const page = this._page;
+    if (page === 'work') {
+      return this._pane.open ? html`<section class="side pane ${this._narrow ? '' : 'fixed'}" style=${this._narrow ? '' : `width:${width}px`} aria-label="Beside the agent">${this._renderPane()}</section>` : '';
+    }
+    return html`
+      <main class="side">
+        ${this._renderOffer()}
+        ${page === 'release' ? html`<loop-release-page .project=${this.project} .summary=${this._release} .logHistory=${!!this._config.logHistory} @open-logs=${() => this._openLogs('release')}></loop-release-page>`
+          : page === 'setup' ? html`<loop-setup-page .project=${this.project} @agent-cli-changed=${this._onAgentCliChanged}></loop-setup-page>`
+          : this._renderView(page, false)}
+      </main>`;
+  }
+
+  // Dev and the release: their state, opening them, run/stop and deploy.
+  _renderEnvs() {
+    if (!this.project?.hasCompose) return '';
+    const url = ports => { const p = ports?.find(x => x.url || x.hostPort); return p && this._appUrl(p); };
+    const starting = this._running && !this._ports.length;
+    const [dot, state] = this._stopping ? ['busy', 'stopping…'] : this._buildError ? ['bad', 'failed'] : starting ? ['busy', 'starting…'] : this._running ? ['on', 'running'] : ['', 'stopped'];
+    const devUrl = this._running && !this._stopping && url(this._ports);
+    const r = this._release;
+    const deploying = r?.deploying != null;
+    const live = r?.live != null;
+    const [relDot, relState] = deploying ? ['busy', 'deploying…'] : !live ? ['', r ? 'not live' : '']
+      : r.state === 'running' ? ['on', 'live'] : [r.state === 'crashing' || r.state === 'failed' ? 'bad' : 'busy', r.state];
+    const relUrl = live && r.state === 'running' && url(r.ports);
+    return html`
+      <div class="envs">
+        <div class="env">
+          <button title=${this._buildError || "Dev's logs"} @click=${() => this._openLogs('dev')}><span class="env-dot ${dot}"></span><b>Dev</b> ${state}</button>
+          ${devUrl ? html`<a href=${devUrl} target="_blank" rel="noopener noreferrer" title=${devUrl}>Open</a>` : ''}
+          ${this._running && !this._stopping ? html`<button class=${this._stale ? 'stale' : ''} title=${this._stale ? 'Files changed: restart to apply' : ''} @click=${this._restartRun}>Restart</button>` : ''}
+          <button class=${this._running ? '' : 'go'} ?disabled=${this._stopping} @click=${this._toggleRun}>${this._running || this._stopping ? 'Stop' : 'Run'}</button>
+        </div>
+        ${this._canDeploy ? html`
+          <div class="env">
+            <button title="Release" @click=${() => this._setMode('release')}><span class="env-dot ${relDot}"></span><b>Release${deploying ? ` ${r.deploying}` : live ? ` ${r.live}` : ''}</b> ${relState}</button>
+            ${relUrl ? html`<a href=${relUrl} target="_blank" rel="noopener noreferrer" title=${relUrl}>Open</a>` : ''}
+            <button @click=${() => this._setMode('release')}>Deploy…</button>
+          </div>` : ''}
+      </div>`;
   }
 
   _isImageFile(path) {
@@ -3781,7 +3714,7 @@ class LoopProjectScreen extends LitElement {
   }
 
   _isFilePath(tab) {
-    return !['agent', 'logs', 'shell', 'changes'].includes(tab) && !this._isDiffTab(tab) && !this._isImageTab(tab);
+    return !['agent', 'shell', 'changes'].includes(tab) && !this._isDiffTab(tab) && !this._isImageTab(tab);
   }
 
   _isMarkdownFile(path) {
@@ -4539,45 +4472,13 @@ class LoopProjectScreen extends LitElement {
   }
 
   async _loadRelease() {
-    if (!this._canDeploy) { this._release = null; return; }
+    if (!this.project?.hasCompose) { this._release = null; return; }
     const id = this.project.id;
     try {
-      const res = await fetch(`/api/projects/${id}/release`);
+      // A workstream's charts mark its project's releases.
+      const res = await fetch(`/api/projects/${this.project.parentId || id}/release`);
       if (res.ok && this.project?.id === id) this._release = await res.json();
     } catch {}
-  }
-
-  _renderReleaseBar() {
-    if (!this._canDeploy) return '';
-    const r = this._release;
-    const port = r?.ports?.find(p => p.url || p.hostPort);
-    const live = r && r.live != null && r.state === 'running' && port;
-    const label = !r ? '' : r.deploying != null ? `deploying release ${r.deploying}…`
-      : r.live != null ? `release ${r.live} · ${r.state}` : 'not deployed';
-    return html`
-      <div class="run-row">
-        ${live ? html`
-          <a class="server-bar release-bar" href=${this._appUrl(port)} target="_blank" rel="noopener noreferrer"
-            title="Release ${r.live}">
-            <div class="server-info">
-              <span class="server-dot"></span>
-              <span>release</span>
-              <span>·</span>
-              <span class="server-link">${this._appUrl(port).replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
-            </div>
-            <span class="server-bar-icon">${iconExternal}</span>
-          </a>
-        ` : html`
-          <div class="server-bar server-bar-starting release-bar">
-            <div class="server-info">
-              <span class="server-dot ${r?.deploying != null ? 'starting' : 'off'}"></span>
-              <span>${label || 'release'}</span>
-            </div>
-          </div>
-        `}
-        <button class="release-btn" @click=${() => { this._releaseOpen = true; }}>Releases…</button>
-      </div>
-    `;
   }
 
   async _fetchPorts() {
@@ -5090,77 +4991,7 @@ class LoopProjectScreen extends LitElement {
 
     return html`
       <div class="sidebar ${asTab ? 'as-tab' : ''}" style=${asTab ? '' : `width:${this._sidebarWidth}px`}>
-        <div class="sidebar-top">
-          ${this.project?.hasCompose ? html`
-            <div class="run-row">
-              <button class="run-btn ${this._running ? 'running' : 'idle'}" ?disabled=${this._stopping} @click=${this._toggleRun}>
-                ${this._stopping
-                  ? html`<span class="run-btn-pulse"></span>Stopping…`
-                  : this._running
-                    ? html`<span class="run-btn-pulse"></span>Stop`
-                    : html`${iconPlay} Run`
-                }
-              </button>
-              ${this._running && !this._stopping ? html`
-                <button class="run-btn idle" @click=${this._restartRun}>Restart</button>
-              ` : ''}
-            </div>
-            ${this._buildError ? html`
-              <div class="build-error" @click=${() => this._activeTab = 'logs'}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0">
-                  <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
-                </svg>
-                ${this._buildError}
-              </div>
-            ` : ''}
-            ${this._running ? html`
-              ${this._ports.some(p => p.url || p.hostPort) ? html`
-                <a class="server-bar"
-                  href=${this._appUrl(this._ports.find(p => p.url || p.hostPort))}
-                  target="_blank" rel="noopener noreferrer">
-                  <div class="server-info">
-                    <span class="server-dot"></span>
-                    <span>dev server</span>
-                    <span>·</span>
-                    <span class="server-link">${this._appUrl(this._ports.find(p => p.url || p.hostPort)).replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
-                  </div>
-                  <span class="server-bar-icon">${iconExternal}</span>
-                </a>
-              ` : this._ports.length ? html`
-                <!-- Published, but with no URL here: no host port and no URL template
-                     (LOOP_HOST_PORTS=0 without LOOP_APP_URL_TEMPLATE). -->
-                <div class="server-bar">
-                  <div class="server-info">
-                    <span class="server-dot"></span>
-                    <span>dev server</span>
-                    <span>·</span>
-                    <span>running</span>
-                  </div>
-                </div>
-              ` : html`
-                <div class="server-bar server-bar-starting">
-                  <div class="server-info">
-                    <span class="server-dot starting"></span>
-                    <span>dev server</span>
-                    <span>·</span>
-                    <span>starting…</span>
-                  </div>
-                </div>
-              `}
-              ${this._stale ? html`
-                <div class="stale-badge">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                    <line x1="12" y1="9" x2="12" y2="13"/>
-                    <line x1="12" y1="17" x2="12.01" y2="17"/>
-                  </svg>
-                  Files changed — restart to apply
-                </div>
-              ` : ''}
-            ` : ''}
-            ${this._renderReleaseBar()}
-          ` : ''}
-        </div>
+        ${asTab && this.project?.hasCompose ? html`<div class="sidebar-top">${this._renderEnvs()}</div>` : ''}
 
         <div class="collapsible-section">
           <div class="section-header" @click=${() => this._changesOpen = !this._changesOpen}>
@@ -5422,47 +5253,22 @@ class LoopProjectScreen extends LitElement {
     `;
   }
 
-  _onLogScroll(e) {
-    const el = e.target;
-    this._logAutoScroll = el.scrollHeight - el.scrollTop - el.clientHeight < 50;
-  }
-
-  _scrollLogsToBottom() {
-    const el = this.shadowRoot?.querySelector('.log-pre');
-    if (el) { el.scrollTop = el.scrollHeight; this._logAutoScroll = true; }
-  }
-
-  _renderLogs() {
-    const logText = this._logLines.join('\n');
-    return html`
-      <div class="log-view" style="position:relative">
-        ${this._logEmpty
-          ? html`<div class="log-empty">No logs yet — start the container to see output</div>`
-          : html`<pre class="log-pre" @scroll=${this._onLogScroll}>${logText}</pre>`
-        }
-        ${!this._logAutoScroll && !this._logEmpty ? html`
-          <button class="log-scroll-btn" @click=${this._scrollLogsToBottom}>↓ Follow</button>
-        ` : ''}
-        ${this._logHistory ? html`
-          <button class="log-scroll-btn log-history-btn" title="Search this project's dev server and release output from the last 7 days" @click=${() => { this._logHistoryOpen = true; }}>History…</button>
-        ` : ''}
-        ${this._logHistoryOpen ? html`
-          <loop-log-history-dialog .project=${this.project} kind="dev" @close=${() => { this._logHistoryOpen = false; }}></loop-log-history-dialog>
-        ` : ''}
-      </div>
-    `;
-  }
-
   render() {
     if (!this.project) return html`<div style="padding:40px;color:var(--fg-3)">Loading…</div>`;
 
-    const baseTabs = this._narrow ? ['agent', 'logs', 'shell', 'changes'] : ['agent', 'logs', 'shell'];
+    const baseTabs = this._narrow ? ['agent', 'shell', 'changes'] : ['agent', 'shell'];
+    const page = this._page;
+    const agentVisible = this._agentVisible;
+    const sidebar = !this._narrow && this._sidebarOpen;
+    const twoColumns = !this._narrow && (page === 'work' ? this._pane.open : agentVisible);
+    const right = twoColumns ? this._rightPx() : 0;
+    const access = floating => html`<loop-agent-access ?floating=${floating} .projectId=${this.project.id} .pending=${this._agentPending || []} .lastRead=${this._agentRead}></loop-agent-access>`;
     const changeCount = this._files.length;
 
     return html`
       ${this._narrow ? '' : html`
-      <loop-top-bar .project=${this.project} @agent-cli-changed=${this._onAgentCliChanged}>
-        <div slot="breadcrumb">
+      <loop-top-bar .project=${this.project}>
+        <div slot="breadcrumb" style="display:flex;align-items:center;gap:6px;white-space:nowrap">
           <button
             style="background:none;border:none;color:var(--fg-3);cursor:pointer;font-size:13px;font-family:var(--font-sans);display:flex;align-items:center;gap:5px;padding:0;transition:color 0.12s"
             @click=${this._back}
@@ -5475,28 +5281,24 @@ class LoopProjectScreen extends LitElement {
           </svg>
           <span style="color:var(--fg-1);font-size:13px;font-weight:500">${this.project.name}</span>
           ${this._renderWorkstreamChip()}
-          <span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-family:var(--font-mono);color:var(--fg-2);background:var(--bg-3);border:1px solid var(--line-soft);border-radius:100px;padding:1px 8px;margin-left:6px">
-            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/>
-              <path d="M6 7v10"/><path d="M18 11c0 3.5-3 5-6 5"/>
-            </svg>
-            ${this.project.branch}
-          </span>
-          ${this._renderRepoChip()}
+          <span class="repo-slot">${this._renderRepoChip()}</span>
         </div>
+        <div slot="actions">${this._renderEnvs()}</div>
       </loop-top-bar>
       `}
 
-      <div class="layout">
-        ${this._narrow ? '' : this._renderSidebar()}
-        ${this._narrow ? '' : html`
+      <div class="layout ${page === 'work' ? '' : 'page'}">
+        ${this._renderRail()}
+        ${sidebar ? this._renderSidebar() : ''}
+        ${sidebar ? html`
           <div
             class="sidebar-resizer ${this._resizingSidebar ? 'dragging' : ''}"
             @pointerdown=${this._startSidebarResize}
           ></div>
-        `}
+        ` : ''}
 
-        <div class="main-area">
+        <div class="main-area ${page !== 'work' && twoColumns ? 'fixed' : ''}"
+          style="${agentVisible ? '' : 'display:none;'}${page !== 'work' && twoColumns ? `width:${right}px` : ''}">
           <div class="tab-bar">
             <div class="tab-logo" @click=${this._back} title="Back to projects">
               <svg width="22" height="18" viewBox="0 0 26 20" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -5504,13 +5306,18 @@ class LoopProjectScreen extends LitElement {
                 <path d="M13 10C13 7.5 15 4 18.5 4C22 4 24 6.5 24 9.5C24 13.5 21 16 18 16C15 16 13 13.5 13 10Z" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
               </svg>
             </div>
+            ${page === 'work' && !this._narrow ? html`
+              <button class="icon-btn-bar" aria-label=${this._sidebarOpen ? 'Hide files' : 'Show files'} title=${this._sidebarOpen ? 'Hide files' : 'Show files'}
+                @click=${() => { this._sidebarOpen = !this._sidebarOpen; this._savePref('sidebarOpen', this._sidebarOpen); }}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM9.5 5v14"/></svg>
+              </button>` : ''}
             <div class="tabs">
               ${baseTabs.map(tab => html`
                 <div
                   class="tab ${this._activeTab === tab ? 'active' : ''}"
                   @click=${() => this._activeTab = tab}
                 >
-                  ${tab === 'changes' ? 'project' : tab}${tab === 'changes' && changeCount > 0 ? html` <span class="count-badge">${changeCount}</span>` : ''}
+                  ${{ agent: 'Agent', shell: 'Shell', changes: 'Project' }[tab]}${tab === 'changes' && changeCount > 0 ? html` <span class="count-badge">${changeCount}</span>` : ''}
                 </div>
               `)}
               ${this._openFiles.map(({ path, dirty }) => {
@@ -5568,18 +5375,13 @@ class LoopProjectScreen extends LitElement {
                 `;
               })}
             </div>
-            ${this._sharedFiles.length && !this._sharedPanelOpen ? html`
-              <button class="shared-toggle" @click=${() => this._sharedPanelOpen = true} title="Show shared files">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>
-                </svg>
-                <span class="count-badge">${this._sharedFiles.length}</span>
-              </button>
-            ` : ''}
-            <div class="${this._running ? 'connection-chip' : 'connection-chip idle-chip'}">
-              <span class="dot"></span>
-              ${this._running ? 'connected' : 'idle'}
-            </div>
+            ${page === 'work' && !this._pane.open ? html`
+              ${this._renderShownMenu()}
+              ${this._narrow || !this._pages.includes('logs') ? '' : html`
+                <button class="icon-btn-bar" aria-label="Open a view beside the agent" title="Open a view beside the agent" @click=${() => this._openPane()}>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM13 5v14"/></svg>
+                </button>`}` : ''}
+            ${page !== 'work' ? html`<button class="icon-btn-bar" aria-label="Hide the agent" title="Hide the agent" @click=${() => this._dockAgent(false)}>${iconClose}</button>` : ''}
           </div>
 
           <div class="terminal-body" style="display:${this._activeTab === 'agent' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative">
@@ -5600,9 +5402,6 @@ class LoopProjectScreen extends LitElement {
               </div>
             ` : ''}
             ${this._renderOsc52Toast('agent')}
-          </div>
-          <div style="display:${this._activeTab === 'logs' ? 'flex' : 'none'};flex:1;min-height:0">
-            ${this._activeTab === 'logs' ? this._renderLogs() : ''}
           </div>
           <div class="terminal-body" style="display:${this._activeTab === 'shell' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative">
             <div id="xterm-shell-container"></div>
@@ -5632,9 +5431,12 @@ class LoopProjectScreen extends LitElement {
             </div>
           ` : ''}
 
+          ${this._narrow && page === 'work' && !this._pane.open ? this._renderOffer() : ''}
+          ${agentVisible ? access(false) : ''}
         </div>
 
-        ${this._renderSharedPanel()}
+        ${twoColumns ? html`<div class="sidebar-resizer right-resizer" @pointerdown=${this._startRightResize}></div>` : ''}
+        ${this._renderSide(right)}
       </div>
 
       ${this._renderLightbox()}
@@ -5651,7 +5453,7 @@ class LoopProjectScreen extends LitElement {
       ${this._renderChangesContextMenu()}
       ${this._renderPanelMenu()}
 
-      ${this._narrow && this._activeTab !== 'changes' && !this._isFilePath(this._activeTab) ? html`
+      ${this._narrow && page === 'work' && !this._pane.open && this._activeTab !== 'changes' && !this._isFilePath(this._activeTab) ? html`
         ${this._inputOpen ? html`
           <div class="mobile-input-backdrop" @click=${() => this._inputOpen = false}></div>
           <div class="mobile-input-bar">
@@ -5676,14 +5478,7 @@ class LoopProjectScreen extends LitElement {
           <button class="input-fab" @click=${() => this._inputOpen = true}>${iconPencil}</button>
         `}
       ` : ''}
-      ${this._releaseOpen && this.project ? html`
-        <loop-release-dialog
-          .project=${this.project}
-          .summary=${this._release}
-          @close=${() => { this._releaseOpen = false; this._loadRelease(); }}
-        ></loop-release-dialog>
-      ` : ''}
-      <loop-agent-access .projectId=${this.project.id} .pending=${this._agentPending || []} .lastRead=${this._agentRead}></loop-agent-access>
+      ${agentVisible ? '' : access(true)}
     `;
   }
 }

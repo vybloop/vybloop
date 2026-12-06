@@ -333,7 +333,15 @@ export async function stackRunning(id) {
   return phase === 'Running' || phase === 'Pending';
 }
 
-// `kubectl logs -f` over every container, as "<service> | <line>". The stream
+// A line of `kubectl logs --prefix [--timestamps]`: { service, time, msg }
+// (time undefined without a timestamp), or null when it isn't a container's.
+export function parseLogLine(l) {
+  const m = l.match(/^\[pod\/[^/]+\/([^\]]+)\] (?:(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)) ?)?(.*)$/);
+  return m && { service: m[1], time: m[2] && new Date(m[2]).toISOString(), msg: m[3] };
+}
+
+// `kubectl logs -f` over every container, as "<service> | <line>" plus the
+// parsed { service, time, msg }. The stream
 // ends whenever a container stops (a crash-looping one does constantly), so
 // it's restarted from where it ended while the pod exists.
 export function followStackLogs(id, repoPath, since, handlers) {
@@ -345,13 +353,13 @@ export function followPodLogs(name, since, { onLine, onEnd }) {
   let proc = null;
   let from = since;
   const start = () => {
-    const args = ['logs', '-f', name, '--all-containers', '--prefix', '--max-log-requests=20',
+    const args = ['logs', '-f', name, '--all-containers', '--prefix', '--timestamps', '--max-log-requests=20',
       ...(from ? [`--since-time=${from}`] : [])];
     proc = spawnKubectl(args);
     const state = { pending: '' };
     const onData = c => lines(c, state, (l) => {
-      const m = l.match(/^\[pod\/[^/]+\/([^\]]+)\] (.*)$/);
-      onLine(m ? `${m[1]} | ${m[2]}` : l);
+      const p = parseLogLine(l);
+      if (p) onLine(`${p.service} | ${p.msg}`, p); else onLine(l);
     });
     proc.stdout.on('data', onData);
     proc.stderr.on('data', onData);

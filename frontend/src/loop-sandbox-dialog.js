@@ -12,6 +12,7 @@ import { iconClose, iconRefresh, iconTrash, iconPencil, iconPlus } from './icons
 class LoopSandboxDialog extends LitElement {
   static properties = {
     projectId: { attribute: false },
+    embedded: { type: Boolean, reflect: true },
     _layers: { state: true },
     _project: { state: true },
     _loading: { state: true },
@@ -258,6 +259,16 @@ class LoopSandboxDialog extends LitElement {
     .form .check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-1); cursor: pointer; }
     .form .actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
     .form .form-error { font-size: 12px; color: var(--del); word-break: break-word; }
+    /* On the Setup page: no dialog around it. */
+    :host([embedded]) .overlay { position: static; display: block; background: none; }
+    :host([embedded]) .box { width: auto; max-width: none; max-height: none; background: none; border: 0; box-shadow: none; }
+    :host([embedded]) .head { display: none; }
+    :host([embedded]) .hint { padding: 0 0 14px; border: 0; font-size: 13px; color: var(--fg-2); max-width: 760px; }
+    :host([embedded]) .body { padding: 0; margin: 0 -8px; overflow: visible; }
+    :host([embedded]) .section + .section { margin-top: 0; }
+    :host([embedded]) .section-head { min-height: 36px; }
+    :host([embedded]) input[type=checkbox] { color-scheme: dark; }
+    :host([embedded]) .body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 0 40px; align-items: start; }
   `;
 
   constructor() {
@@ -613,8 +624,8 @@ class LoopSandboxDialog extends LitElement {
 
   render() {
     return html`
-      <div class="overlay" @click=${(e) => e.target === e.currentTarget && this._close()}>
-        <div class="box" role="dialog" aria-label="Sandbox tools">
+      <div class="overlay" @click=${(e) => !this.embedded && e.target === e.currentTarget && this._close()}>
+        <div class="box" role=${this.embedded ? 'region' : 'dialog'} aria-label="Sandbox tools">
           <div class="head">
             <span class="title">Sandbox tools</span>
             <button class="icon-btn" title="Refresh" ?disabled=${this._loading} @click=${this._load}>${iconRefresh}</button>
