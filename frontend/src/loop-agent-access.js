@@ -102,7 +102,7 @@ class LoopAgentAccess extends LitElement {
         <div class="card" role="alertdialog" aria-label="The agent asks to read the release's logs">
           <div class="head"><span class="title">Let the agent read these release logs?</span><span>${left ? `Waits ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Expired'}</span></div>
           <div class="what">${req.what}</div>
-          <div class="why">They can hold your users' data, and text anyone can send your app, which could try to steer the agent.</div>
+          <div class="why">They can hold your users' data, secrets from the release's environment if the app or its build prints them, and text anyone can send your app, which could try to steer the agent.</div>
           <div class="buttons">
             <button class="primary" ?disabled=${this._busy} @click=${() => this._answer(req, 'once')}>Allow once</button>
             <button ?disabled=${this._busy} @click=${() => this._answer(req, 'session')} title="Until the agent starts a new conversation or its sandbox stops">For this session</button>

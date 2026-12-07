@@ -14,7 +14,6 @@ class LoopReleasePage extends LitElement {
     project: { attribute: false },
     // The latest summary pushed over SSE by the project screen, if any.
     summary: { attribute: false },
-    logHistory: { type: Boolean },
     _summary: { state: true },
     _error: { state: true },
     _busy: { state: true },
@@ -528,9 +527,9 @@ class LoopReleasePage extends LitElement {
         <div class="access">
           ${this._renderAccessBlock('release', 'Who can open the release')}
           ${this._renderAccessBlock('dev', 'Who can open dev')}
-          ${this._agent && this.logHistory ? html`
+          ${this._agent ? html`
             <fieldset>
-              <legend>When the agent wants the release's logs</legend>
+              <legend>When the agent wants the release's logs or build output</legend>
               ${[['ask', 'Ask me each time'], ['always', 'Always allow']].map(([v, label]) => html`
                 <label class="radio"><input type="radio" name="agent" .checked=${(this._agent.releaseLogs === 'always') === (v === 'always')} @change=${() => this._setAgent(v)} /> ${label}</label>`)}
             </fieldset>` : ''}

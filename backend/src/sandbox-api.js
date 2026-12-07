@@ -23,7 +23,8 @@
 //   POST /sandbox-api/v1/workspace-changed  { git: bool }   something under /project changed
 //   POST /sandbox-api/v1/memory-kill        { session, name, processes, bytes, used, limit }
 //                                           the memory guard stopped a program (sandbox/loop-memory.cjs)
-//   POST /sandbox-api/v1/app-logs           { kind, q, range, before } -> the apps' log history
+//   POST /sandbox-api/v1/app-logs           { kind, q, range, before } -> the apps' log history,
+//                                           or { kind, q, build: true } -> the latest build's log
 //                                           (agent-access.js: the release's only once the user allows it)
 //   POST /sandbox-api/v1/app-metrics        { what, range, name, type, kind } -> resource and app metrics
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
@@ -168,6 +169,7 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView,
       res.json(await fn(req.sandboxProject, {
         kind: str('kind'), q: str('q'), range: str('range'), what: str('what'), name: str('name'), type: str('type'),
         before: Number.isFinite(b.before) ? b.before : undefined,
+        ...(b.build === true ? { build: true } : {}),
       }));
     } catch (err) {
       if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: err.message });

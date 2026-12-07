@@ -46,6 +46,7 @@ export function openBuildLog(id, kind, n = null, now = Date.now()) {
   };
   const log = {
     id,
+    path,
     flush,
     add(msg, time = new Date().toISOString()) {
       if (bytes > MAX_BYTES) return;
@@ -80,6 +81,16 @@ function read(id, name) {
 export function releaseBuildLog(id, n) {
   const f = files(id, 'release').find(x => x.n === n);
   return f ? read(id, f.name) : null;
+}
+
+// The newest build of a kind, however old: { n (a release's number, else
+// null), running (still going), lines: [{ time, msg }] oldest first }, or null
+// when none is kept.
+export function latestBuildLog(id, kind) {
+  const [f] = files(id, kind);
+  if (!f) return null;
+  const path = join(dirOf(id), f.name);
+  return { n: f.n, running: [...open].some(l => l.path === path), lines: read(id, f.name) };
 }
 
 // Build lines in [start, end) (ms), newest first, in the log history's shape

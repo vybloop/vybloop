@@ -1,14 +1,18 @@
 // What a project's agent may read about its running apps, through the
 // sandbox API (loop-api.js logs / metrics): their log history
-// (log-history.js) and resource and app metrics (resource-history.js).
+// (log-history.js, with Loop's build lines among it), their latest build's
+// log (build-logs.js, with or without a log history) and resource and app
+// metrics (resource-history.js).
 //
-//   - Metrics and the dev server's logs: answered at once. The dev server is
-//     the agent's own work and private unless the user opened it up.
-//   - The release's logs: only with the user's say-so, asked in Loop's UI
+//   - Metrics and the dev server's logs and builds: answered at once. The dev
+//     server is the agent's own work and private unless the user opened it up.
+//   - The release's logs and builds: only with the user's say-so, asked in Loop's UI
 //     (never in the sandbox, where the agent controls everything). Releases
 //     serve real users, so their logs hold those users' data and text anyone
 //     on the internet can put there (request paths, form fields), which an
-//     agent reading it could take as instructions. The user answers once,
+//     agent reading it could take as instructions. Its builds run with the
+//     release's .env, which no sandbox can read, and can print it. The user
+//     answers once,
 //     for this agent session, or always for this project (revocable).
 //
 // A project only ever reads its own: dev logs are the row's own, release
@@ -26,11 +30,12 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // deps:
 //   logHistory, resourceHistory     null when not configured
+//   latestBuild(id, kind)           latestBuildLog()
 //   getProject(id), getAgentAccess(id), setAgentAccess(id, access)
 //   agentSession(id)                the agent's conversation id, if any
 //   broadcast(projectId, event, data)   to the project's open pages
 export function createAgentAccess({
-  logHistory, resourceHistory, getProject, getAgentAccess, setAgentAccess, agentSession = () => undefined,
+  logHistory, resourceHistory, latestBuild = () => null, getProject, getAgentAccess, setAgentAccess, agentSession = () => undefined,
   broadcast, waitMs = APPROVAL_WAIT_MS, newId = () => randomBytes(8).toString('hex'),
 }) {
   // projectId -> the agent session a "session" grant was given in.
@@ -91,18 +96,39 @@ export function createAgentAccess({
     return `${o.kind === 'release' ? 'release' : 'dev server'} logs, last ${o.range}${o.q ? `, matching "${o.q}"` : ''}`;
   }
 
-  async function logs(projectId, { kind = 'dev', q = '', range = '1h', before } = {}) {
-    if (!logHistory) throw fail(404, 'This Loop has no log history.');
+  // Nothing of the release's is read before this returns.
+  async function approve(projectId, what) {
+    if (allowed(projectId)) return;
+    const decision = await ask(projectId, what);
+    if (decision === 'deny') throw fail(403, 'The user declined access to the release logs. Don\'t ask again unless they tell you to.');
+    if (decision === 'timeout') throw fail(403, 'Nobody approved access to the release logs in Loop in time. Ask the user to open this project in Loop and approve the request there, then try again.');
+  }
+
+  // The latest build's log, whole and oldest first (it's at most 1 MB):
+  // { kind, build: { n, running } | null, lines }.
+  async function buildLog(projectId, { kind, q }) {
+    const project = await getProject(projectId);
+    if (!project) throw fail(404, 'no such project');
+    const what = `the latest ${kind === 'release' ? 'release' : 'dev server'} build's log${q ? `, matching "${q}"` : ''}`;
+    if (kind === 'release') await approve(projectId, what);
+    const found = latestBuild(kind === 'release' ? project.parentId || projectId : projectId, kind);
+    if (!found) return { kind, q, build: null, lines: [] };
+    const want = q.toLowerCase();
+    const lines = found.lines.filter(l => l.msg.toLowerCase().includes(want)).map(l => ({ ...l, kind, service: '' }));
+    broadcast(projectId, 'agent-read', { what, lines: lines.length, at: Date.now() });
+    return { kind, q, build: { n: found.n, running: found.running }, lines };
+  }
+
+  // build: the latest build's log instead of the history.
+  async function logs(projectId, { kind = 'dev', q = '', range = '1h', before, build = false } = {}) {
     if (kind !== 'dev' && kind !== 'release') throw fail(400, 'kind is dev or release');
+    if (build) return buildLog(projectId, { kind, q });
+    if (!logHistory) throw fail(404, 'This Loop has no log history; only builds can be read (logs --build).');
     if (!LOG_RANGES[range]) throw fail(400, `range is one of ${Object.keys(LOG_RANGES).join(', ')}`);
     const project = await getProject(projectId);
     if (!project) throw fail(404, 'no such project');
     const what = describe({ kind, q, range });
-    if (kind === 'release' && !allowed(projectId)) {
-      const decision = await ask(projectId, what);
-      if (decision === 'deny') throw fail(403, 'The user declined access to the release logs. Don\'t ask again unless they tell you to.');
-      if (decision === 'timeout') throw fail(403, 'Nobody approved access to the release logs in Loop in time. Ask the user to open this project in Loop and approve the request there, then try again.');
-    }
+    if (kind === 'release') await approve(projectId, what);
     const target = kind === 'release' ? project.parentId || projectId : projectId;
     const out = await logHistory.search(target, { kind, q, range, before });
     broadcast(projectId, 'agent-read', { what, lines: out.lines.length, at: Date.now() });

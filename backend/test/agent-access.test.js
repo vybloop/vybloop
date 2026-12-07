@@ -9,9 +9,14 @@ function setup({ always = false, waitMs = 1000 } = {}) {
   const events = [];
   const searches = [];
   const metricCalls = [];
+  const builds = [];
   let n = 0;
   const a = createAgentAccess({
     logHistory: { search: async (project, o) => { searches.push({ project, ...o }); return { lines: [{ time: 't', msg: 'm', kind: o.kind, service: 'web' }], more: false }; } },
+    latestBuild: (project, kind) => {
+      builds.push([project, kind]);
+      return { n: kind === 'release' ? 4 : null, running: false, lines: [{ time: 't1', msg: 'RUN npm ci' }, { time: 't2', msg: 'npm ERR! missing' }] };
+    },
     resourceHistory: {
       project: async (id, range) => { metricCalls.push(['project', id, range]); return { kinds: [] }; },
       appMetrics: async id => { metricCalls.push(['appMetrics', id]); return { names: [] }; },
@@ -24,7 +29,7 @@ function setup({ always = false, waitMs = 1000 } = {}) {
     broadcast: (projectId, event, data) => events.push({ projectId, event, data }),
     waitMs, newId: () => `r${++n}`,
   });
-  return { a, events, searches, metricCalls, access, sessions };
+  return { a, events, searches, metricCalls, builds, access, sessions };
 }
 const waitFor = async (cond) => { for (let i = 0; i < 100 && !cond(); i++) await new Promise(r => setTimeout(r, 2)); };
 
@@ -102,8 +107,38 @@ test('release logs: "session" lasts for this agent conversation and sandbox; "al
   assert.ok(!al.events.some(e => e.event === 'agent-permission'));
 });
 
+test('the latest build: dev at once, the release\'s asked like its logs, from the parent', async () => {
+  const s = setup();
+  const dev = await s.a.logs('shop--feat', { build: true });
+  assert.deepEqual(dev, { kind: 'dev', q: '', build: { n: null, running: false }, lines: [
+    { time: 't1', msg: 'RUN npm ci', kind: 'dev', service: '' }, { time: 't2', msg: 'npm ERR! missing', kind: 'dev', service: '' }] });
+  assert.deepEqual(s.builds, [['shop--feat', 'dev']]);
+  assert.deepEqual((await s.a.logs('shop', { build: true, q: 'err!' })).lines.map(l => l.msg), ['npm ERR! missing']);
+  assert.equal(s.events.at(-1).data.what, 'the latest dev server build\'s log, matching "err!"');
+  assert.ok(!s.events.some(e => e.event === 'agent-permission'));
+
+  s.builds.length = 0;
+  let p = s.a.logs('shop--feat', { kind: 'release', build: true });
+  await waitFor(() => s.a.pendingFor('shop--feat').length);
+  assert.equal(s.a.pendingFor('shop--feat')[0].what, 'the latest release build\'s log');
+  assert.deepEqual(s.builds, [], 'nothing read before the answer');
+  s.a.answer('shop--feat', 'r1', 'once');
+  assert.equal((await p).build.n, 4);
+  assert.deepEqual(s.builds, [['shop', 'release']]);
+
+  p = s.a.logs('shop', { kind: 'release', build: true });
+  await waitFor(() => s.a.pendingFor('shop').length);
+  s.a.answer('shop', 'r2', 'deny');
+  await assert.rejects(p, { status: 403 });
+  assert.equal(s.builds.length, 1);
+  assert.equal(s.searches.length, 0);
+  await assert.rejects(s.a.logs('shop', { kind: 'agent', build: true }), { status: 400 });
+  await assert.rejects(s.a.logs('nope', { build: true }), { status: 404 });
+});
+
 test('not configured: a plain 404', async () => {
   const a = createAgentAccess({ logHistory: null, resourceHistory: null, getProject: async () => ({}), getAgentAccess: () => ({}), setAgentAccess: () => {}, broadcast: () => {} });
-  await assert.rejects(a.logs('p', {}), { status: 404 });
+  await assert.rejects(a.logs('p', {}), { status: 404, message: /--build/ });
+  assert.deepEqual(await a.logs('p', { build: true }), { kind: 'dev', q: '', build: null, lines: [] }, 'builds need no log history');
   await assert.rejects(a.metrics('p', {}), { status: 404 });
 });

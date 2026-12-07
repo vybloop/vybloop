@@ -1,7 +1,7 @@
 import './setup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openBuildLog, releaseBuildLog, searchBuildLogs } from '../src/build-logs.js';
+import { openBuildLog, latestBuildLog, releaseBuildLog, searchBuildLogs } from '../src/build-logs.js';
 import { mergeBuildLines, MAX_PAGE } from '../src/log-merge.js';
 import { parseLogLine } from '../src/runtime/k8s/stacks.js';
 
@@ -24,6 +24,18 @@ test('build logs: kept per build, read while open, searched by time, kind and te
   assert.deepEqual(searchBuildLogs('b', { ...all, kind: 'release', q: 'err!' }).length, 1);
   assert.deepEqual(searchBuildLogs('b', { start: T, end: T + 2000 }).map(l => l.msg), ['[loop] Deploying release 3']);
   assert.deepEqual(searchBuildLogs('none', all), []);
+});
+
+test('build logs: the latest of a kind, and whether it\'s still going', () => {
+  assert.equal(latestBuildLog('l', 'dev'), null);
+  openBuildLog('l', 'release', 1, T).close();
+  const r = openBuildLog('l', 'release', 2, T + 1000);
+  r.add('one', iso(1000));
+  r.add('two', iso(1001));
+  assert.deepEqual(latestBuildLog('l', 'release'), { n: 2, running: true, lines: [{ time: iso(1000), msg: 'one' }, { time: iso(1001), msg: 'two' }] });
+  r.close();
+  assert.equal(latestBuildLog('l', 'release').running, false);
+  assert.equal(latestBuildLog('l', 'dev'), null);
 });
 
 test('build logs: capped in size and number', () => {

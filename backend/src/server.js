@@ -90,7 +90,7 @@ import { appUrls } from './app-urls.js';
 import { appDomains } from './app-domains.js';
 import { resourceHistoryFromEnv } from './resource-history.js';
 import { logHistoryFromEnv } from './log-history.js';
-import { openBuildLog, searchBuildLogs } from './build-logs.js';
+import { openBuildLog, latestBuildLog, searchBuildLogs } from './build-logs.js';
 import { mergeBuildLines } from './log-merge.js';
 import { createAgentAccess } from './agent-access.js';
 import { createMemoryNotices } from './memory-notices.js';
@@ -538,19 +538,22 @@ const logHistoryRoute = (path, answer) => app.get(path, async (req, res) => {
     res.status(502).json({ error: 'The log history isn\'t available right now. Try again in a moment.' });
   }
 });
-logHistoryRoute('/api/projects/:id/log-history', async (id, o, build) => {
+// The history with the build lines among it, as the Logs page and the agent
+// (agent-access.js) read it.
+async function searchWithBuilds(id, o) {
   const page = await logHistory.search(id, o);
-  if (!build) return page;
   const { start, end } = logHistory.span(o.range, o.before);
   return mergeBuildLines(page, (from, to) => searchBuildLogs(id, { kind: o.kind, q: o.q, start: from, end: to }), { start, end });
-});
+}
+logHistoryRoute('/api/projects/:id/log-history', (id, o, build) => (build ? searchWithBuilds(id, o) : logHistory.search(id, o)));
 logHistoryRoute('/api/projects/:id/log-history/counts', async (id, o) => ({ chart: await logHistory.counts(id, o) }));
 
-// What the agent may read about its apps (agent-access.js): release logs
-// only with the user's approval, asked here (agent-permission events) and
+// What the agent may read about its apps (agent-access.js): the release's
+// logs and builds only with the user's approval, asked here (agent-permission events) and
 // answered with POST …/agent-access/requests/:requestId.
 const agentAccess = createAgentAccess({
-  logHistory, resourceHistory, getProject, getAgentAccess, setAgentAccess,
+  logHistory: logHistory && { search: searchWithBuilds }, latestBuild: latestBuildLog,
+  resourceHistory, getProject, getAgentAccess, setAgentAccess,
   agentSession: getAgentSession,
   broadcast: broadcastEvent,
 });
