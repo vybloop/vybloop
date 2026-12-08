@@ -60,10 +60,6 @@ class LoopApp extends LitElement {
     // Persisted edits made elsewhere (e.g. the home screen moving a project into a folder).
     this.addEventListener('project-updated', patchProject);
     this.addEventListener('agent-chosen', () => { this._agentChosen = true; });
-    this.addEventListener('ask-agent', () => {
-      this._agentChosen = false;
-      this._navigate('home', null);
-    });
     this.addEventListener('navigate-new', () => this._navigate('new', null));
     this.addEventListener('navigate-home', () => this._navigate('home', null));
     this.addEventListener('navigate-project', (e) => this._navigate('project', e.detail.id));

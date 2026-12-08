@@ -4,7 +4,7 @@ import { AGENTS } from './agents.js';
 
 // The first thing a new user sees: which coding agent to use. loop-app shows
 // it instead of the home and new-project screens while the config's
-// `agentChosen` is false; Settings can ask again. Sends `agent-chosen`.
+// `agentChosen` is false. Sends `agent-chosen`.
 class LoopWelcomeScreen extends LitElement {
   static properties = {
     _picked: { state: true },

@@ -263,7 +263,6 @@ class LoopSettingsDialog extends LitElement {
       text-decoration: none;
     }
     .btn:hover { background: var(--bg-3); }
-    .btn.again { margin-top: 0; cursor: pointer; }
     .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
     .btn.primary:hover { filter: brightness(1.08); }
     .error {
@@ -329,13 +328,6 @@ class LoopSettingsDialog extends LitElement {
     } catch (err) {
       this._error = `Couldn't save: ${err.message}`;
     }
-  }
-
-  async _askAgent() {
-    await this._patch({ agentChosen: false });
-    if (this._error) return;
-    this.dispatchEvent(new CustomEvent('ask-agent', { bubbles: true, composed: true }));
-    this._close();
   }
 
   // Save a text field when it lost focus with a changed value.
@@ -501,11 +493,6 @@ class LoopSettingsDialog extends LitElement {
                   `)}
                 </select>
                 <div class="hint">Used by agents in the sandbox. Applies to new sessions.</div>
-              </div>
-              <div class="row">
-                <div class="label">First-time setup</div>
-                <div class="hint">Asks which coding agent to use, as it did the first time. Nothing is deleted.</div>
-                <div><button class="btn again" @click=${this._askAgent}>Show it again</button></div>
               </div>
             </div>
             ${c.hostPorts !== false ? html`
