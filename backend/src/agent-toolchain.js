@@ -46,8 +46,9 @@ export function ensureAgents() {
 // started right after boot doesn't find /opt/loop empty. An update doesn't need
 // waiting for: the previous install stays current until it completes.
 // `cli`: the one the session runs, if any; an install that has it will do.
-export async function agentsReady(cli = null) {
+// onWait() is called if it has to wait.
+export async function agentsReady(cli = null, onWait = () => {}) {
   const have = await agentVersions();
   if (have && (!cli || cli in have)) return;
-  if (ensuring) await ensuring;
+  if (ensuring) { onWait(); await ensuring; }
 }

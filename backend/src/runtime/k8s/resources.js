@@ -8,8 +8,7 @@
 // The values are per pod. In a pod with several containers, the containers
 // that don't set a value themselves (a compose service's deploy.resources)
 // share it evenly. Unset kinds and fields: whatever the namespace's LimitRange
-// gives, as before. Also: quotaMessage, a plain explanation of the API
-// server's "exceeded quota" refusals.
+// gives, as before. Also: what to say when there's no room for a pod.
 
 export const POD_KINDS = ['agent', 'shell', 'dev', 'release', 'buildkit'];
 const FIELDS = ['requests', 'limits'];
@@ -92,16 +91,69 @@ export function applyPodResources(spec, kind, defaults = settings()[kind]) {
   return spec;
 }
 
-// "exceeded quota" from the API server, said plainly; null for anything else.
+// Running short, in words for the user. Two different things:
+//   quota     this Loop's own limit (a ResourceQuota on its namespace): the
+//             user can stop something.
+//   capacity  the cluster has no room for the pod: waiting may help.
+
+// "exceeded quota" from the API server, parsed; null for anything else.
 //   pods "x" is forbidden: exceeded quota: q, requested: requests.cpu=100m,
 //   used: requests.cpu=950m, limited: requests.cpu=1
-const LABELS = { 'requests.cpu': 'CPU requests', 'requests.memory': 'memory requests', 'limits.cpu': 'CPU limits', 'limits.memory': 'memory limits', cpu: 'CPU requests', memory: 'memory requests', pods: 'pods' };
-export function quotaMessage(text) {
+// { resource, message }: the first resource that's short, and all of them in words.
+const QUOTA_ALIASES = { cpu: 'requests.cpu', memory: 'requests.memory' };
+const bytes = v => (v >= 2 ** 30 ? `${Number((v / 2 ** 30).toFixed(2))} GiB` : `${Math.round(v / 2 ** 20)} MiB`);
+const cores = v => `${Number((v / 1000).toFixed(2))} CPU`;
+
+function quotaPart(name, used, limit, needed) {
+  const cpu = name.endsWith('cpu');
+  const show = q => { const v = parseQuantity(q, cpu); return v === null ? String(q) : cpu ? cores(v) : bytes(v); };
+  if (name === 'limits.memory') return `${show(used)} of your ${show(limit)} memory allocation is in use, and this needs ${show(needed)}`;
+  if (name === 'limits.cpu') return `${show(used)} of your ${show(limit)} allocation is in use, and this needs ${show(needed)}`;
+  if (name === 'requests.memory' || name === 'requests.cpu') return `${show(used)} of the ${show(limit)}${cpu ? '' : ' of memory'} set aside for you is taken, and this needs ${show(needed)}`;
+  return `${name}: ${used} of ${limit} taken, and this needs ${needed}`;
+}
+
+export function quotaShortage(text) {
   const m = /exceeded quota: [^,]+, requested: (\S+), used: (\S+), limited: (\S+)/.exec(String(text || ''));
   if (!m) return null;
-  const list = s => Object.fromEntries(s.replace(/[.,]$/, '').split(',').map(kv => kv.split('=')));
+  const list = s => Object.fromEntries(s.replace(/[.,]$/, '').split(',').map(kv => kv.split('=')).map(([k, v]) => [QUOTA_ALIASES[k] ?? k, v]));
   const [requested, used, limited] = [list(m[1]), list(m[2]), list(m[3])];
-  const parts = Object.keys(requested).filter(k => limited[k] !== undefined).map(k =>
-    `${LABELS[k] ?? k}: ${used[k] ?? '0'} of ${limited[k]} in use, this needs ${requested[k]}`);
-  return `Not enough room left in this Loop's resource quota (${parts.join('; ')}). Stop something that's running (a stack, a release, a terminal or an agent session) to free some.`;
+  const names = Object.keys(requested).filter(k => limited[k] !== undefined);
+  if (!names.length) return null;
+  return {
+    resource: names[0],
+    message: `You've reached your resource limit: ${names.map(k => quotaPart(k, used[k] ?? '0', limited[k], requested[k])).join('; ')}. `
+      + 'Stop something you don\'t need (account menu, "What\'s running"), then try again.',
+  };
+}
+export const quotaMessage = text => quotaShortage(text)?.message ?? null;
+
+export const CAPACITY_MESSAGE = 'The Loop service is too busy. Wait a few minutes and try again.';
+
+// Whether a pod isn't running for lack of room in the cluster: it can't be
+// scheduled, or it was evicted from a node that ran low.
+export function outOfCapacity(pod) {
+  if (pod?.status?.reason === 'Evicted') return /low on resource/.test(pod.status.message || '');
+  return (pod?.status?.conditions || []).some(c => c.type === 'PodScheduled' && c.status === 'False'
+    && c.reason === 'Unschedulable' && /Insufficient |Too many pods/.test(c.message || ''));
+}
+
+// While Loop is still waiting for room.
+export const CAPACITY_WAIT = 'The Loop service is too busy. Waiting for room';
+
+export const capacityError = (before = '') => Object.assign(new Error(before + CAPACITY_MESSAGE), { capacity: true });
+
+// What a pod counts for in a quota: { 'limits.memory': bytes,
+// 'requests.memory': bytes, 'requests.cpu': millicores }. As Kubernetes counts
+// it: the containers together, or the largest init container if that's more.
+export function podUses(spec) {
+  const out = {};
+  for (const [field, name] of [['limits', 'memory'], ['requests', 'memory'], ['requests', 'cpu']]) {
+    const of = c => parseQuantity(c.resources?.[field]?.[name], name === 'cpu') ?? 0;
+    const sidecars = (spec.initContainers || []).filter(c => c.restartPolicy === 'Always');
+    const inits = (spec.initContainers || []).filter(c => c.restartPolicy !== 'Always');
+    const sum = [...(spec.containers || []), ...sidecars].reduce((a, c) => a + of(c), 0);
+    out[`${field}.${name}`] = Math.max(sum, ...inits.map(of));
+  }
+  return out;
 }

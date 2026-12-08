@@ -122,13 +122,12 @@ export async function releaseUp(id, dir, n, buf) {
     try {
       plan = await releasePlan(id, dir, n);
     } catch (err) {
-      buf.add(`[loop] ${err.message}`);
       if (isTranslateError(err)) buf.add(`[loop] (GET /api/projects/${id}/stack-manifest shows how the dev compose file translates)`);
       throw err;
     }
     buf.add(`[loop] Release stack: ${plan.pod.spec.containers.map(c => c.name).join(', ')} (HOST_PORT=${getReleasePort(id)})`);
     // Checked before the build, so a release that can't run fails early.
-    try { releaseDeployment(plan.pod, ''); } catch (err) { buf.add(`[loop] ${err.message}`); throw err; }
+    releaseDeployment(plan.pod, '');
     await runStackPod({ id, plan, repoPath: dir, entry, buf, access: getAppAccess(id, 'release'),
       start: pod => startRelease(id, pod) });
   } finally {

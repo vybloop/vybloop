@@ -4,10 +4,12 @@ import { iconMenu } from './icons.js';
 import './loop-volumes-dialog.js';
 import './loop-sandbox-dialog.js';
 import './loop-settings-dialog.js';
+import './loop-running-dialog.js';
 
 // The account menu (avatar): who is signed in (GET /api/session: the login
 // token's name and email; with no login check, the Git identity), GitHub
-// (accounts, connect / install links), Settings… (loop-settings-dialog), the
+// (accounts, connect / install links), Settings… (loop-settings-dialog),
+// What's running… (loop-running-dialog), the
 // account page and Sign out when Loop is configured with them. The ☰ menu
 // (home and new-project screens) holds what applies to every project: the
 // default agent CLI, sandboxes, tools, volumes. A project page has no ☰: its
@@ -28,6 +30,7 @@ class LoopTopBar extends LitElement {
     _menuOpen: { state: true },
     _sandboxBusy: { state: true },
     _volumesOpen: { state: true },
+    _runningOpen: { state: true },
     _sandboxToolsOpen: { state: true },
   };
 
@@ -239,6 +242,7 @@ class LoopTopBar extends LitElement {
     this._menuOpen = false;
     this._sandboxBusy = '';
     this._volumesOpen = false;
+    this._runningOpen = false;
     this._sandboxToolsOpen = false;
     this._loadConfig();
   }
@@ -464,6 +468,7 @@ class LoopTopBar extends LitElement {
                 ` : ''}
                 ${this._renderGithub()}
                 <button class="menu-item" @click=${() => this._openSettings()}>Settings…</button>
+                <button class="menu-item" @click=${() => { this._configOpen = false; this._runningOpen = true; }}>What's running…</button>
                 ${this._session.accountUrl ? html`
                   <a class="menu-item" href=${this._session.accountUrl}>Account</a>
                 ` : ''}
@@ -490,6 +495,7 @@ class LoopTopBar extends LitElement {
           @close=${() => { this._sandboxToolsOpen = false; }}
         ></loop-sandbox-dialog>
       ` : ''}
+      ${this._runningOpen ? html`<loop-running-dialog @close=${() => { this._runningOpen = false; }}></loop-running-dialog>` : ''}
       ${this._volumesOpen ? html`
         <loop-volumes-dialog
           @close=${() => { this._volumesOpen = false; }}

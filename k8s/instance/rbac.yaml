@@ -23,6 +23,10 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [get, list, watch]
+  # How much of a quota is taken, if the namespace has one ("What's running").
+  - apiGroups: [""]
+    resources: [resourcequotas]
+    verbs: [get, list]
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [loop-policy]

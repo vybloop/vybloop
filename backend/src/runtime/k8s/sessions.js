@@ -4,16 +4,18 @@
 // disconnects and Loop restarts, and the next connection reattaches. It ends
 // when its main process exits (the user exits the shell) or when Loop deletes it
 // (destroySessions: restart, CLI switch, project deletion).
-import { mkdirSync, writeFileSync } from 'fs';
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'fs';
+import { StringDecoder } from 'string_decoder';
 import { join } from 'path';
-import { kubectl, getOrNull, listPods, deletePods, selector } from './kubectl.js';
+import { kubectl, getJson, getOrNull, listPods, deletePods, selector } from './kubectl.js';
 import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { prepareSandbox } from './sandbox.js';
 import { buildkitAddr } from './buildkit.js';
-import { applyPodResources, parseQuantity } from './resources.js';
+import { applyPodResources, parseQuantity, quotaShortage, outOfCapacity, CAPACITY_MESSAGE } from './resources.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
+import { TOOLS_FAILED } from '../../session-start.js';
 
 // Secret (in the work namespace, written by install.sh) holding the API keys
 // agents may use. Referenced, not copied, so keys never appear in pod specs.
@@ -190,18 +192,31 @@ export async function sessionOutOfMemory(projectId, type) {
 
 // Runs in the session's PTY:
 //   $1 warning  $2 tag  $3 dockerfile  $4 context  $5 base image  $6 pod  $7 manifest  $8 namespace
-//   $9 BuildKit address
+//   $9 BuildKit address  $10 state file
+// What it prints is there for whoever asks to see it (the UI covers the
+// terminal until the session is ready). What it's doing goes to the state file
+// (readStart), replaced whole at each step:
+//   line 1   wait (the previous sandbox is stopping) | build | start | attach |
+//            failed
+//   line 2   imagefailed, if the sandbox image didn't build
+//   the rest attach: "again" for a sandbox that was already running;
+//            failed: create | gone | timeout, then the API server's words
+// Before attaching it scrolls its output off the screen, so whatever appears
+// next is the session's own; the OSC 777 is the same mark for a terminal with
+// no tmux. After a failure it waits for Loop to read it and end the session.
 // Build the sandbox image if needed (output streams into the tab), then make
 // sure the pod exists and runs, then attach. An existing running pod is reused
 // as is: that's the reattach after a disconnect or a Loop restart. A finished
 // one is replaced; a terminating one (just restarted) is waited out.
-const SESSION_SCRIPT = `
-warning=$1 tag=$2 dockerfile=$3 context=$4 img=$5 pod=$6 manifest=$7 ns=$8 buildkit=$9
+export const SESSION_SCRIPT = `
+warning=$1 tag=$2 dockerfile=$3 context=$4 img=$5 pod=$6 manifest=$7 ns=$8 buildkit=$9 statefile=\${10}
+flags=
+state() { printf '%s\\n%s\\n%s\\n' "$1" "$flags" "$2" >"$statefile.tmp" && mv -f "$statefile.tmp" "$statefile"; }
+fail() { state failed "$1"; sleep 30; exit 1; }
 kubectl() { command kubectl -n "$ns" "$@"; }
 info() { printf '\\033[36m%s\\033[0m\\n' "$*"; }
 if [ -n "$warning" ]; then
   printf '\\033[33m%s\\033[0m\\n' "$warning"
-  sleep 3
 fi
 phase=$(kubectl get pod "$pod" -o 'jsonpath={.status.phase}{" "}{.metadata.deletionTimestamp}' 2>/dev/null)
 # The main process has ended, but the phase doesn't say so yet.
@@ -210,6 +225,7 @@ if [ "$phase" = "Running " ] && [ -n "$(kubectl get pod "$pod" -o 'jsonpath={.st
 fi
 case "$phase" in
   *" "?*)
+    state wait
     info "Waiting for the previous sandbox to stop..."
     kubectl wait --for=delete "pod/$pod" --timeout=120s >/dev/null 2>&1
     phase= ;;
@@ -218,8 +234,11 @@ case "$phase" in
     phase= ;;
 esac
 phase=\${phase% }
+again=
+[ "$phase" = Running ] && again=again
 if [ -z "$phase" ]; then
   if [ -n "$tag" ]; then
+    state build
     exec 9>"$dockerfile.lock"
     if ! flock -n 9; then
       echo 'Waiting for another session building this sandbox image...'
@@ -228,33 +247,37 @@ if [ -z "$phase" ]; then
     # A session that waited on the lock finds the image fully cached: this
     # rebuild costs a cache check and a no-op push.
     info 'Building sandbox image from ${CONTEXT_DIR}/ ...'
-    if buildctl --addr "$buildkit" build --progress=plain \\
+    # Shown here and copied to a file (start.output), so Loop can keep it; the
+    # build's own exit code comes out in a file, as a pipe has only tee's.
+    { buildctl --addr "$buildkit" build --progress=plain \\
         --frontend dockerfile.v0 --local context="$context" --local dockerfile="$(dirname "$dockerfile")" \\
         --opt filename="$(basename "$dockerfile")" --opt label:loop.sandbox=1 \\
-        --output "type=image,name=$tag,push=true"; then
+        --output "type=image,name=$tag,push=true" 2>&1; echo $? >"$statefile.code"; } | tee "$statefile.out"
+    if [ "$(cat "$statefile.code" 2>/dev/null)" = 0 ]; then
       img=$tag
     else
       printf '\\033[31mSandbox image build failed - starting on the base image. Fix ${FRAGMENT} or the layers in ${CONFIG}, then restart the sandbox.\\033[0m\\n'
-      sleep 5
+      flags=imagefailed
     fi
     exec 9>&-
   fi
+  state start
   if ! err=$(sed "s|__LOOP_SANDBOX_IMAGE__|$img|g" "$manifest" | kubectl create -f - 2>&1 >/dev/null); then
     printf '%s\\n' "$err"
-    case "$err" in *"exceeded quota"*)
-      printf '\\033[33m%s\\033[0m\\n' "Not enough room left in this Loop's resource quota to start the sandbox. Stop something that's running (a stack, a release, another terminal or agent session), then reconnect." ;;
-    esac
-    exit 1
+    fail "create
+$err"
   fi
 fi
 if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=2s >/dev/null 2>&1; then
+  state start
+  again=
   info 'Starting sandbox...'
   # In slices, showing the pod's newest warning as it changes (can't be
   # scheduled, can't create the sandbox, can't pull the image), so a pod that
   # won't start says why at once rather than after the timeout.
   waited=0 last=
   until kubectl wait --for=condition=Ready "pod/$pod" --timeout=15s >/dev/null 2>&1; do
-    kubectl get pod "$pod" >/dev/null 2>&1 || { echo 'The sandbox pod is gone.'; exit 1; }
+    kubectl get pod "$pod" >/dev/null 2>&1 || { echo 'The sandbox pod is gone.'; fail gone; }
     w=$(kubectl get events --field-selector "involvedObject.name=$pod,type=Warning" --sort-by=.lastTimestamp \\
           -o 'jsonpath={.items[-1:].reason}: {.items[-1:].message}' 2>/dev/null | cut -c1-500)
     if [ -n "$w" ] && [ "$w" != ": " ] && [ "$w" != "$last" ]; then
@@ -265,16 +288,72 @@ if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=2s >/dev/null 2>&1;
     if [ "$waited" -ge 600 ]; then
       kubectl get pod "$pod" -o 'jsonpath={range .status.containerStatuses[*]}{.state.waiting.reason}: {.state.waiting.message}{"\\n"}{end}'
       kubectl get events --field-selector "involvedObject.name=$pod" --sort-by=.lastTimestamp 2>/dev/null | tail -5
-      exit 1
+      fail timeout
     fi
   done
 fi
+rows=$(stty size 2>/dev/null | cut -d' ' -f1)
+i=0
+while [ "$i" -lt "\${rows:-24}" ]; do echo; i=$((i + 1)); done
+printf '\\033[H\\033]777;loop-attach\\007'
+state attach "$again"
 exec kubectl -n "$ns" attach -q -it "$pod" -c main
 `;
 
-// The argv for the session's PTY (see SESSION_SCRIPT) and the image the session
-// runs on: the running pod's when there is one to reattach to.
-export async function sessionCommand({ projectId, type, repoPath, spec, notice = '' }) {
+// The state file, read: { step, imageFailed, detail }, or null before the first.
+export function readStart(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return null; }
+  const [step, flags, ...rest] = text.split('\n');
+  return { step, imageFailed: flags === 'imagefailed', detail: rest.join('\n').trim() };
+}
+
+// A function returning a growing file's new lines at each call; `rest`: also an
+// unfinished last one.
+export function outputReader(file) {
+  let at = 0, pending = '';
+  const decoder = new StringDecoder('utf8');
+  return ({ rest = false } = {}) => {
+    try {
+      const fd = openSync(file, 'r');
+      try {
+        const buf = Buffer.alloc(65536);
+        for (let n; (n = readSync(fd, buf, 0, buf.length, at)) > 0; at += n) pending += decoder.write(buf.subarray(0, n));
+      } finally {
+        closeSync(fd);
+      }
+    } catch { /* nothing built (yet) */ }
+    const lines = pending.split('\n');
+    pending = lines.pop();
+    if (rest && pending) { lines.push(pending); pending = ''; }
+    return lines;
+  };
+}
+
+// Why a sandbox didn't start, for the user: { reason, resource?, message }.
+export function startFailure(detail, pod = null) {
+  const [what, ...rest] = detail.split('\n');
+  const quota = what === 'create' && quotaShortage(rest.join('\n'));
+  if (quota) return { reason: 'quota', ...quota };
+  if (outOfCapacity(pod)) return { reason: 'capacity', message: CAPACITY_MESSAGE };
+  const message = { gone: 'The sandbox was stopped while it was starting.', timeout: 'The sandbox didn\'t start in 10 minutes.' }[what]
+    ?? 'Loop couldn\'t create the sandbox. Try again in a few minutes.';
+  return { reason: 'error', message };
+}
+
+// What a starting sandbox is waiting for: 'capacity' (a server with room),
+// 'pull' (its image), or '' (nothing worth a word).
+export function startDetail(pod, events = []) {
+  if (outOfCapacity(pod)) return 'capacity';
+  const last = reason => events.findLastIndex(e => e.reason === reason);
+  return last('Pulling') > last('Pulled') ? 'pull' : '';
+}
+
+// The argv for the session's PTY (see SESSION_SCRIPT), the image the session
+// runs on (the running pod's when there is one to reattach to), and `start`,
+// to follow how far it is (runtime/index.js). onStep('builder') is called if
+// BuildKit has to be started first, onToolsFailed(why) if it can't be.
+export async function sessionCommand({ projectId, type, repoPath, spec, notice = '', onStep = () => {}, onToolsFailed = () => {} }) {
   const name = sessionPodName(projectId, type);
   const existing = await getOrNull('pod', name);
   const running = existing && !existing.metadata.deletionTimestamp && !mainEnd(existing) && ['Pending', 'Running'].includes(existing.status?.phase);
@@ -289,6 +368,7 @@ export async function sessionCommand({ projectId, type, repoPath, spec, notice =
   mkdirSync(SESSION_DIR, { recursive: true });
   const manifest = join(SESSION_DIR, `${name}.json`);
   writeFileSync(manifest, JSON.stringify(sessionPod({ projectId, type, spec, image: '__LOOP_SANDBOX_IMAGE__' })));
+  const stateFile = join(SESSION_DIR, `${name}.${Date.now()}.state`);
   let { tag = '', dockerfile = '', context = '' } = sandbox.build || {};
   let warning = [notice, sandbox.warning].filter(Boolean).join('\n');
   let addr = '';
@@ -296,10 +376,11 @@ export async function sessionCommand({ projectId, type, repoPath, spec, notice =
     // Starts BuildKit if Loop runs it on demand. If it won't start, the
     // session starts on the base image, as after a failed build.
     try {
-      addr = await buildkitAddr();
+      addr = await buildkitAddr({ onStart: () => onStep('builder') });
     } catch (err) {
       console.error('[sandbox] BuildKit did not start:', err.message);
-      warning = [warning, `BuildKit did not start (${err.message}), so the sandbox image was not built: starting on the base image. Restart the sandbox to try again.`].filter(Boolean).join('\n');
+      onToolsFailed(err.userMessage ?? err.message);
+      warning = [warning, TOOLS_FAILED].filter(Boolean).join('\n');
       tag = '';
     }
   }
@@ -308,9 +389,27 @@ export async function sessionCommand({ projectId, type, repoPath, spec, notice =
       'sh', '-c', SESSION_SCRIPT, 'loop-session',
       warning, tag, dockerfile, context,
       sandbox.build ? instance.baseImage : sandbox.image,
-      name, manifest, instance.namespace, addr,
+      name, manifest, instance.namespace, addr, stateFile,
     ],
     image: sandbox.image,
+    warning,
+    start: {
+      read: () => readStart(stateFile),
+      output: outputReader(`${stateFile}.out`),
+      done: () => { for (const end of ['', '.out', '.code']) rmSync(stateFile + end, { force: true }); },
+      async detail() {
+        const [pod, events] = await Promise.all([
+          getOrNull('pod', name),
+          getJson(['get', 'events', '--field-selector', `involvedObject.name=${name}`, '--sort-by=.lastTimestamp']).then(l => l.items, () => []),
+        ]);
+        // Events of an earlier pod with this name don't count.
+        return startDetail(pod, events.filter(e => e.involvedObject?.uid === pod?.metadata?.uid));
+      },
+      async failure(detail) {
+        console.error(`[sandbox] ${name} did not start: ${detail.replace(/\n/g, ': ')}`);
+        return startFailure(detail, await getOrNull('pod', name).catch(() => null));
+      },
+    },
   };
 }
 
@@ -325,14 +424,15 @@ export async function listSessions() {
     .map(p => ({ projectId: p.metadata.labels['loop.project'], type: p.metadata.labels['loop.session'] }));
 }
 
-export async function destroySessions({ projectId, type } = {}) {
+// wait: return once the pods are gone (and what they counted for is free).
+export async function destroySessions({ projectId, type, wait = false } = {}) {
   const sel = selector({
     'loop.instance': instance.name,
     'loop.kind': 'session',
     ...(projectId ? { 'loop.project': projectId } : {}),
     ...(type ? { 'loop.session': type } : {}),
   });
-  await deletePods(sel);
+  await deletePods(sel, { wait });
   // Their token Secrets. A session started again gets its Secret re-applied.
   await kubectl(['delete', 'secrets', '-l', sel, '--ignore-not-found', '--wait=false'])
     .catch(err => console.error('[sessions] deleting session secrets failed:', err.message));

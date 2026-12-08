@@ -11,7 +11,8 @@ import { kubectl, getOrNull, spawnKubectl } from './kubectl.js';
 import { fillImages, stackPodName, stackService, accessAnnotations, isTranslateError } from './compose.js';
 import { stackPlan } from './stack-plan.js';
 import { capabilities } from './sessions.js';
-import { buildkitAddr } from './buildkit.js';
+import { buildkitAddr, checkBuilderMemory } from './buildkit.js';
+import { outOfCapacity, capacityError, CAPACITY_WAIT } from './resources.js';
 import { pushedRepos } from './instance.js';
 
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
@@ -44,21 +45,43 @@ function runBuild(id, entry, addr, args, buf) {
       detached: true,
     });
     entry.proc = proc;
+    const started = Date.now();
     const state = { pending: '' };
-    proc.stdout.on('data', c => lines(c, state, l => buf.add(l)));
-    proc.stderr.on('data', c => lines(c, state, l => buf.add(l)));
+    const seen = { lost: false, disk: false };
+    const onLine = (l) => { noteBuildLine(seen, l); buf.add(l); };
+    proc.stdout.on('data', c => lines(c, state, onLine));
+    proc.stderr.on('data', c => lines(c, state, onLine));
     proc.on('error', reject);
-    proc.on('close', (code, signal) => {
-      if (state.pending.trim()) buf.add(state.pending);
+    proc.on('close', async (code, signal) => {
+      if (state.pending.trim()) onLine(state.pending);
       entry.proc = null;
       let digest = null;
       try { digest = JSON.parse(readFileSync(meta, 'utf8'))['containerimage.digest']; } catch {}
       rmSync(dir, { recursive: true, force: true });
       if (entry.cancelled) reject(new Cancelled());
       else if (code === 0 && digest) resolve(digest);
-      else reject(new Error(signal ? `build killed by ${signal}` : `build exited with code ${code}`));
+      else {
+        const oom = seen.lost ? await checkBuilderMemory(started) : null;
+        reject(entry.cancelled ? new Cancelled() : buildError({ code, signal, seen, oom }));
+      }
     });
   });
+}
+
+// What a build's output says about running short: the builder went away or a
+// step was killed (perhaps for memory), or the disk is full.
+export function noteBuildLine(seen, line) {
+  if (/exit code: 137|signal: killed|error reading from server|transport is closing|connection (refused|reset|error)|closing transport|\bEOF\b/.test(line)) seen.lost = true;
+  if (/no space left on device/i.test(line)) seen.disk = true;
+}
+
+export function buildError({ code, signal, seen = {}, oom = null }) {
+  if (oom) {
+    const limit = oom.limit ? ` (its limit is ${Number((oom.limit / 2 ** 30).toFixed(1))} GiB)` : '';
+    return new Error(`The image builder ran out of memory${limit}. Reduce the size of the build process and try again.`);
+  }
+  if (seen.disk) return new Error('The build ran out of disk space. Delete volumes or projects you don\'t need, then try again.');
+  return new Error(signal ? `The build was killed by ${signal}` : `The build failed (exit code ${code}); the output above says why`);
 }
 
 function buildArgs(build, repoPath, built) {
@@ -133,7 +156,8 @@ export async function logPodState(pod, buf) {
     const statuses = [...(p.status?.initContainerStatuses || []), ...(p.status?.containerStatuses || [])];
     if (statuses.length === 0) {
       const cond = (p.status?.conditions || []).find(c => c.status === 'False' && c.message);
-      if (cond) buf.add(`[loop]   ${cond.reason}: ${cond.message}`);
+      if (outOfCapacity(p)) buf.add('[loop]   waiting for a server with room');
+      else if (cond) buf.add(`[loop]   ${cond.reason}: ${cond.message}`);
     }
     for (const s of statuses) {
       const last = s.lastState?.terminated;
@@ -161,14 +185,13 @@ export async function stackUp(id, repoPath, buf) {
     try {
       plan = await stackPlan(id, repoPath, capabilities());
     } catch (err) {
-      buf.add(`[loop] ${err.message}`);
       if (isTranslateError(err)) buf.add(`[loop] (GET /api/projects/${id}/stack-manifest shows how the compose file translates)`);
       throw err;
     }
     buf.add(`[loop] Starting stack: ${plan.pod.spec.containers.map(c => c.name).join(', ')} (HOST_PORT=${getHostPort(id)})`);
     return await runStackPod({ id, plan, repoPath, entry, buf, started, access: getAppAccess(id, 'dev') });
   } catch (err) {
-    if (err.cancelled) buf.add(`[loop] Stack start cancelled after ${secs(Date.now() - started)}`);
+    buf.add(err.cancelled ? `[loop] Stack start cancelled after ${secs(Date.now() - started)}` : `[loop] Failed to start: ${err.userMessage ?? err.message}`);
     throw err;
   } finally {
     if (ups.get(id) === entry) ups.delete(id);
@@ -185,7 +208,7 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
 
   const built = {};
   const addr = plan.builds.length
-    ? await buildkitAddr({ onStart: () => buf.add('[loop] Starting BuildKit...') })
+    ? await buildkitAddr({ onStart: () => buf.add('[loop] Starting BuildKit...'), onWait: text => buf.add(`[loop] ${text}`) })
     : null;
   for (const b of plan.builds) {
     if (entry.cancelled) throw new Cancelled();
@@ -197,18 +220,23 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   if (entry.cancelled) throw new Cancelled();
 
   if (plan.pod.spec.hostNetwork) await syncHostNetworkPolicy();
-  // A quota refusal (kubectl.js says it plainly) goes in the log too.
-  const quota = err => { if (err.quota) buf.add(`[loop] ${err.message}`); throw err; };
-  const findPod = await start(fillImages(plan.pod, built)).catch(quota);
+  // Why it failed, a quota refusal included, is the caller's to log.
+  const findPod = await start(fillImages(plan.pod, built));
   const logsSince = new Date().toISOString();
   await publishPod(plan.pod, access, buf);
 
   // Wait for every container to have started (or the pod to fail), with a
   // heartbeat whenever that takes a while.
   let lastBeat = Date.now();
+  let toldFull = false;
   while (true) {
     if (entry.cancelled) throw new Cancelled();
-    const p = await findPod().catch(quota);
+    const p = await findPod();
+    const full = outOfCapacity(p);
+    if (full && !toldFull) {
+      toldFull = true;
+      buf.add(`[loop] ${CAPACITY_WAIT}...`);
+    }
     const statuses = p?.status?.containerStatuses || [];
     const initFailed = (p?.status?.initContainerStatuses || []).find(s => s.state?.terminated?.exitCode);
     const stuck = [...(p?.status?.initContainerStatuses || []), ...statuses]
@@ -216,12 +244,12 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
     if (p?.status?.phase === 'Failed' || initFailed || stuck) {
       buf.add(`[loop] The stack failed to start after ${secs(Date.now() - started)}:`);
       await logPodState(findPod, buf);
-      throw new Error('stack failed to start');
+      throw full ? capacityError() : new Error('a container didn\'t start; its state is above');
     }
     if (statuses.length && statuses.every(s => s.state?.running || s.state?.terminated)) break;
     if (Date.now() - started > START_TIMEOUT_MS) {
       await logPodState(findPod, buf);
-      throw new Error('stack did not start in time');
+      throw full ? capacityError() : new Error('it didn\'t start in time; its state is above');
     }
     if (Date.now() - lastBeat > HEARTBEAT_MS) {
       lastBeat = Date.now();

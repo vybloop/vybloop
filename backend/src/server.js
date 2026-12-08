@@ -90,15 +90,16 @@ import { appUrls } from './app-urls.js';
 import { appDomains } from './app-domains.js';
 import { resourceHistoryFromEnv } from './resource-history.js';
 import { logHistoryFromEnv } from './log-history.js';
-import { openBuildLog, latestBuildLog, searchBuildLogs } from './build-logs.js';
+import { openBuildLog, latestBuildLog, searchBuildLogs, hasToolsLog } from './build-logs.js';
 import { mergeBuildLines } from './log-merge.js';
 import { createAgentAccess } from './agent-access.js';
 import { createMemoryNotices } from './memory-notices.js';
+import { createStartStatus, followStart, CLOSE_STOPPED, CLOSE_FAILED, TOOLS_FAILED } from './session-start.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
 import { idleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
-import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer } from './log-manager.js';
+import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer, stripAnsi } from './log-manager.js';
 
 // Publish a project's port mappings to connected clients. Starting a stack
 // returns before the containers' port mappings are necessarily visible, so a
@@ -331,6 +332,31 @@ app.post('/api/projects/:id/commit', async (req, res) => {
   res.json(result);
 });
 
+// Stop a project's dev stack; resolves once it's gone.
+async function stopDev(id) {
+  setProjectStatus(id, 'stopping');
+  broadcastStatus(id, 'stopping');
+  notifyProjectStopped(id);
+  stopLogCapture(id);
+  try {
+    // Kill a still-running `up` first: otherwise it outlives the stop (heartbeat
+    // and all) and could recreate containers `down` just removed.
+    await runtime.cancelStackUp(id, getOrCreateBuffer(id));
+    await runtime.stackDown(id, `/data/${id}/git`);
+    setProjectStatus(id, 'idle');
+    broadcastStatus(id, 'idle');
+  } catch (err) {
+    console.error(`[compose] down failed for ${id}:`, err.message);
+    setProjectStatus(id, 'error');
+    broadcastStatus(id, 'error');
+    throw err;
+  }
+}
+
+// A failed start in a few words; the log has the rest.
+const startErrorDetail = err => (err.quota ? 'You\'ve reached your resource limit — see Logs'
+  : err.capacity ? 'The Loop service is too busy — see Logs' : 'Build failed — see Logs');
+
 app.post('/api/projects/:id/run', async (req, res) => {
   const project = await getProject(req.params.id);
   if (!project) return res.status(404).json({ error: 'not found' });
@@ -345,21 +371,8 @@ app.post('/api/projects/:id/run', async (req, res) => {
   }
 
   if (isRunning) {
-    setProjectStatus(id, 'stopping');
-    broadcastStatus(id, 'stopping');
-    notifyProjectStopped(id);
+    stopDev(id).catch(() => {});
     res.json({ status: 'stopping' });
-    stopLogCapture(id);
-    // Kill a still-running `up` first: otherwise it outlives the stop (heartbeat
-    // and all) and could recreate containers `down` just removed.
-    runtime.cancelStackUp(id, getOrCreateBuffer(id)).then(() => runtime.stackDown(id, repoPath)).then(() => {
-      setProjectStatus(id, 'idle');
-      broadcastStatus(id, 'idle');
-    }).catch((err) => {
-      console.error(`[compose] down failed for ${id}:`, err.message);
-      setProjectStatus(id, 'error');
-      broadcastStatus(id, 'error');
-    });
   } else {
     setProjectStatus(id, 'running');
     broadcastStatus(id, 'running');
@@ -380,7 +393,7 @@ app.post('/api/projects/:id/run', async (req, res) => {
         if (err.cancelled) return; // stopped by the user; the stop path owns status
         console.error(`[compose] up failed for ${id}:`, err.message);
         setProjectStatus(id, 'error');
-        broadcastStatus(id, 'error', err.quota ? 'Not enough room in the resource quota — see Logs' : 'Build failed — see Logs');
+        broadcastStatus(id, 'error', startErrorDetail(err));
         notifyProjectStopped(id);
       }
     })();
@@ -422,7 +435,7 @@ app.post('/api/projects/:id/restart', async (req, res) => {
       if (upErr.cancelled) return; // superseded by a stop/restart; that path owns status
       console.error(`[compose] restart/up failed for ${id}:`, upErr.message);
       setProjectStatus(id, 'error');
-      broadcastStatus(id, 'error', upErr.quota ? 'Not enough room in the resource quota — see Logs' : 'Build failed — see Logs');
+      broadcastStatus(id, 'error', startErrorDetail(upErr));
       notifyProjectStopped(id);
     }
   })();
@@ -480,6 +493,12 @@ app.get('/api/projects/:id/release/logs', releaseRoute(async (req, res) => {
   const app = await runtime.releaseLogs(req.params.id, 500);
   res.json({ lines: [...releaseLog(req.params.id), ...app].sort((a, b) => Date.parse(a.time) - Date.parse(b.time)) });
 }));
+
+// The latest build of the project's tools: { lines: [{ time, service, msg }] }.
+app.get('/api/projects/:id/tools-log', async (req, res) => {
+  if (!await getProject(req.params.id)) return res.status(404).json({ error: 'not found' });
+  res.json({ lines: (latestBuildLog(req.params.id, 'tools')?.lines ?? []).map(l => ({ ...l, service: '' })) });
+});
 
 // One release's build output: { lines: [{ time, msg }] }, null when not kept.
 app.get('/api/projects/:id/release/:n(\\d+)/build', releaseRoute(async (req, res) => {
@@ -1174,6 +1193,7 @@ app.get('/api/projects/:id/events', async (req, res) => {
   res.write(`event: remote-status\ndata: ${JSON.stringify(remote)}\n\n`);
   res.write(`event: files\ndata: ${JSON.stringify(tree ?? [])}\n\n`);
   if (isProjectStale(req.params.id)) res.write(`event: stale\ndata: ${JSON.stringify({ stale: true })}\n\n`);
+  res.write(`event: tools-log\ndata: ${JSON.stringify({ kept: hasToolsLog(req.params.id) })}\n\n`);
   res.write(`event: agent-busy\ndata: ${JSON.stringify({ busy: isAgentBusy(req.params.id) })}\n\n`);
   res.write(`event: memory\ndata: ${JSON.stringify({ notice: memoryNotices.get(req.params.id) })}\n\n`);
   const waiting = agentAccess.pendingFor(req.params.id);
@@ -1185,6 +1205,7 @@ app.get('/api/projects/:id/events', async (req, res) => {
 // Per-project terminal sessions: Map<`${projectId}:${type}`, TerminalSession>
 // type is 'agent' | 'shell' | 'logs'
 const sessions = new Map();
+const SANDBOX_TYPES = ['agent', 'shell'];
 
 function sessionKey(projectId, type) {
   return `${projectId}:${type}`;
@@ -1195,43 +1216,81 @@ function tmuxName(projectId, type) {
   return `loop-${projectId}-${type}`;
 }
 
+// How far each sandbox's start is, for its pages (session-start.js).
+const startStatus = createStartStatus();
+const creating = new Map(); // key -> promise of getOrCreateSession
+
+// The session, started if there isn't one; null if it can't be. Its sandbox may
+// still be starting (startStatus).
 async function getOrCreateSession(projectId, type, repoPath) {
-  await agentsReady(type === 'agent' ? getAgentCli(projectId) : null);
   const key = sessionKey(projectId, type);
   const existing = sessions.get(key);
   if (existing?.alive) return existing;
   if (existing) sessions.delete(key);
+  // Several pages connecting at once share one start.
+  if (!creating.has(key)) creating.set(key, createSession(projectId, type, repoPath).finally(() => creating.delete(key)));
+  return creating.get(key);
+}
 
-  // The previous sandbox was killed at its memory limit: the agent's
-  // conversation goes on in the new one, and everyone is told.
-  const outOfMemory = await runtime.sessionOutOfMemory(projectId, type).catch(() => null);
-  if (outOfMemory && type === 'agent') markAgentResume(projectId);
-  // After that, or after the idle reaper stopped this agent, pick its
-  // conversation back up.
-  const resume = type === 'agent' ? takeAgentResume(projectId) : null;
-  const spec = sessionSpec(type, projectId, runtime.capabilities(), { resume, outOfMemory: !!outOfMemory });
-  if (!spec) return null;
-  if (outOfMemory) {
-    console.log(`[memory] ${projectId}/${type}: the sandbox was killed at its memory limit; starting a new one`);
-    memoryNotices.sandbox(projectId, { session: type, ...outOfMemory, resumed: !!resume });
-  }
+// A build of the project's tools, for the Logs page.
+function openToolsLog(projectId) {
+  const log = openBuildLog(projectId, 'tools');
+  broadcastEvent(projectId, 'tools-log', { kept: true });
+  return { add: (line) => { const msg = stripAnsi(line); if (msg) log.add(msg); }, close: log.close };
+}
 
-  const { terminalMode } = getConfig();
-  const cwd = process.env.HOME || '/home/poduser';
-  // The project's own image when its repo has a .loop/ setup — built first,
-  // inside this terminal, if it isn't cached yet.
-  let command, image;
+async function createSession(projectId, type, repoPath) {
+  const key = sessionKey(projectId, type);
+  if (!SANDBOX_TYPES.includes(type)) return null;
+  const step = name => startStatus.set(key, { state: 'starting', step: name, detail: '' });
+  step('prepare');
+  let resume = null;
+  // Why it failed, to the pages. The conversation to resume is kept for the
+  // next try.
+  const failed = (status) => {
+    if (resume) markAgentResume(projectId);
+    startStatus.set(key, { state: 'failed', ...status });
+    return null;
+  };
+  const internal = { reason: 'error', message: 'Loop couldn\'t start the sandbox. Try again in a few minutes.' };
+
+  let command, image, warning, start;
   try {
-    ({ command, image } = await runtime.sessionCommand({
-      projectId, type, repoPath, spec,
+    await agentsReady(type === 'agent' ? getAgentCli(projectId) : null, () => step('agents'));
+    step('prepare');
+    // The previous sandbox was killed at its memory limit: the agent's
+    // conversation goes on in the new one, and everyone is told.
+    const outOfMemory = await runtime.sessionOutOfMemory(projectId, type).catch(() => null);
+    if (outOfMemory && type === 'agent') markAgentResume(projectId);
+    // After that, or after the agent was stopped (idle, or by the user), pick
+    // its conversation back up.
+    resume = type === 'agent' ? takeAgentResume(projectId) : null;
+    const spec = sessionSpec(type, projectId, runtime.capabilities(), { resume, outOfMemory: !!outOfMemory });
+    if (outOfMemory) {
+      console.log(`[memory] ${projectId}/${type}: the sandbox was killed at its memory limit; starting a new one`);
+      memoryNotices.sandbox(projectId, { session: type, ...outOfMemory, resumed: !!resume });
+    }
+    // The project's own image when its repo has a .loop/ setup — built first,
+    // inside this terminal, if it isn't cached yet.
+    ({ command, image, warning, start } = await runtime.sessionCommand({
+      projectId, type, repoPath, spec, onStep: step,
+      onToolsFailed: (why) => {
+        const log = openToolsLog(projectId);
+        log.add(`[loop] ${why}`);
+        log.add(`[loop] ${TOOLS_FAILED}`);
+        log.close();
+      },
       notice: outOfMemory ? 'The previous sandbox ran out of memory, so this is a new one. Files in /project are intact.' : '',
     }));
+    // The page's memory card already says it.
+    if (outOfMemory) warning = warning.split('\n').slice(1).join('\n');
   } catch (err) {
     console.error(`Failed to prepare session for ${projectId}/${type}:`, err.message);
-    return null;
+    return failed(internal);
   }
 
-  const session = terminalMode === 'direct'
+  const cwd = process.env.HOME || '/home/poduser';
+  const session = getConfig().terminalMode === 'direct'
     ? new DirectSession({ command, cwd })
     : new TerminalSession({ sessionKey: tmuxName(projectId, type), command, cwd });
 
@@ -1243,6 +1302,7 @@ async function getOrCreateSession(projectId, type, repoPath) {
   session.onExit = () => {
     if (sessions.get(key) !== session) return;
     sessions.delete(key);
+    startStatus.forget(key);
     if (type === 'agent') setAgentBusy(projectId, false);
   };
   if (type === 'agent') session.onOutput = () => noteAgentOutput(projectId);
@@ -1251,10 +1311,29 @@ async function getOrCreateSession(projectId, type, repoPath) {
     await session.start();
   } catch (err) {
     console.error(`Failed to start session for ${projectId}/${type}:`, err.message);
-    return null;
+    start.done();
+    return failed(internal);
   }
 
   sessions.set(key, session);
+  followStart({
+    start, warning,
+    hasContent: () => session.hasContent(),
+    current: () => session.alive && sessions.get(key) === session,
+    onStatus: status => startStatus.set(key, status),
+    openLog: () => openToolsLog(projectId),
+  }).then(async (status) => {
+    if (!status || sessions.get(key) !== session) return;
+    if (status.state !== 'failed') return startStatus.set(key, status);
+    const { state, ...why } = status;
+    failed(why);
+    sessions.delete(key);
+    await session.destroy({ code: CLOSE_FAILED, reason: 'sandbox did not start' });
+  }).catch((err) => {
+    console.error(`[sandbox] following ${key}:`, err.message);
+    // Better an uncovered terminal than one hidden for good.
+    if (sessions.get(key) === session) startStatus.set(key, { state: 'ready', warning: '' });
+  });
   return session;
 }
 
@@ -1266,6 +1345,7 @@ async function destroyAllSessions(type) {
   const matches = [...sessions.entries()].filter(([key]) => !type || key.endsWith(`:${type}`));
   for (const [key] of matches) {
     sessions.delete(key);
+    startStatus.forget(key);
     if (key.endsWith(':agent')) { setAgentBusy(key.slice(0, -':agent'.length), false); agentAccess.endSession(key.slice(0, -':agent'.length)); }
   }
   await Promise.all(matches.map(([, s]) => s.destroy().catch(() => {})));
@@ -1275,17 +1355,66 @@ async function destroyAllSessions(type) {
 // Destroy the sessions belonging to one project (agent/shell/logs), or just one
 // type of them. The `${projectId}:` prefix (with the colon) ensures e.g. "miner"
 // doesn't match "miner-4:agent".
-async function destroyProjectSessions(projectId, type) {
+// `stopped`: the user stopped them, so their pages mustn't start them again;
+// returns once they're gone, and throws if they can't be removed.
+async function destroyProjectSessions(projectId, type, { stopped = false } = {}) {
   const matches = [...sessions.entries()].filter(([key]) =>
     key.startsWith(`${projectId}:`) && (!type || key.endsWith(`:${type}`)));
   for (const [key, session] of matches) {
     sessions.delete(key);
+    if (stopped) startStatus.set(key, { state: 'stopped' }); else startStatus.forget(key);
     if (key.endsWith(':agent')) { setAgentBusy(projectId, false); agentAccess.endSession(projectId); }
-    await session.destroy().catch(() => {});
+    await session.destroy(stopped ? { code: CLOSE_STOPPED, reason: 'stopped' } : {}).catch(() => {});
   }
-  await runtime.destroySessions({ projectId, type })
-    .catch(err => console.error(`[sessions] cleanup failed for ${projectId}:`, err.message));
+  await runtime.destroySessions({ projectId, type, wait: stopped }).catch((err) => {
+    console.error(`[sessions] cleanup failed for ${projectId}:`, err.message);
+    if (stopped) throw err;
+  });
 }
+
+// ── What's running ───────────────────────────────────────────────────────────
+// Everything that holds resources, across projects, and the namespace's limits
+// if it has any (loop-running-dialog.js).
+app.get('/api/running', async (req, res) => {
+  try {
+    const { items, limits } = await runtime.listRunning();
+    res.json({
+      limits,
+      items: items.map(i => ({
+        ...i,
+        label: i.projectId && (getProjectLabel(i.projectId) ?? i.projectId),
+        ...(i.kind === 'agent' ? { busy: isAgentBusy(i.projectId) } : {}),
+      })),
+    });
+  } catch (err) {
+    console.error('[running] list failed:', err.message);
+    res.status(500).json({ error: 'Loop couldn\'t list what\'s running. Try again.' });
+  }
+});
+
+// Stop one of them: { kind, projectId }. Answers once it's gone, so what it
+// held is free. An agent resumes its conversation the next time it starts.
+app.post('/api/running/stop', async (req, res) => {
+  const { kind, projectId } = req.body || {};
+  if (!['agent', 'shell', 'dev', 'release', 'buildkit'].includes(kind)) return res.status(400).json({ error: 'unknown kind' });
+  try {
+    if (kind === 'buildkit') {
+      await runtime.stopBuildkit();
+      return res.json({ ok: true });
+    }
+    if (typeof projectId !== 'string' || !(await getProject(projectId))) return res.status(404).json({ error: 'not found' });
+    if (kind === 'dev') await stopDev(projectId);
+    else if (kind === 'release') await stopRelease(projectId);
+    else {
+      if (kind === 'agent') markAgentResume(projectId);
+      await destroyProjectSessions(projectId, kind, { stopped: true });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    if (!err.status) console.error(`[running] stopping ${projectId ?? ''} ${kind} failed:`, err.message);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'It couldn\'t be stopped. Try again.' });
+  }
+});
 
 // Restart the sandbox: kill running sessions so they reconnect with the current
 // image. Does not rebuild — use /api/sandbox/rebuild for that.
@@ -1385,6 +1514,8 @@ wss.on('connection', async (ws, req, projectId, sessionType) => {
   }
 
   const repoPath = `/data/${projectId}/git`;
+  const key = sessionKey(projectId, sessionType);
+  if (SANDBOX_TYPES.includes(sessionType)) startStatus.join(key, ws);
 
   // The agent/shell sandbox mounts repoPath at /project. If the repo dir
   // doesn't exist (e.g. the clone failed or hasn't finished), the pod would sit
@@ -1392,7 +1523,8 @@ wss.on('connection', async (ws, req, projectId, sessionType) => {
   // so we log it and tell the user.
   if ((sessionType === 'agent' || sessionType === 'shell') && !existsSync(repoPath)) {
     console.error(`[ws] ${projectId}/${sessionType}: repo path ${repoPath} does not exist (clone failed or incomplete); refusing to start session`);
-    ws.send(Buffer.from(`\r\n\x1b[31mProject repository is not available at ${repoPath}.\r\nThe clone may have failed or is still in progress — check the server logs.\x1b[0m\r\n`));
+    // The page tries again on its own: the clone may still be running.
+    ws.send(JSON.stringify({ type: 'sandbox', state: 'starting', step: 'repo', detail: '' }));
     ws.close(1011, 'repo not available');
     return;
   }
@@ -1400,7 +1532,8 @@ wss.on('connection', async (ws, req, projectId, sessionType) => {
   const session = await getOrCreateSession(projectId, sessionType, repoPath);
 
   if (!session) {
-    ws.close(1008, 'unknown session type');
+    if (startStatus.get(key)?.state === 'failed') ws.close(CLOSE_FAILED, 'sandbox did not start');
+    else ws.close(1008, 'unknown session type');
     return;
   }
 
@@ -1492,7 +1625,6 @@ server.listen(PORT, () => {
 // clients and terminal output; pods without one (e.g. after a Loop restart)
 // only sandbox API calls. Nothing counts as idle from before Loop started.
 const loopStartedAt = Date.now();
-const SANDBOX_TYPES = ['agent', 'shell'];
 
 async function idleCandidates() {
   const out = [];

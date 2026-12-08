@@ -19,10 +19,11 @@ import { createHash } from 'crypto';
 import { kubectl, getOrNull } from './kubectl.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { registryUrl } from './registry.js';
-import { applyPodResources } from './resources.js';
+import { applyPodResources, parseQuantity, outOfCapacity, capacityError, CAPACITY_WAIT } from './resources.js';
 
 export const POD = 'buildkitd';
 const PORT = 1234;
+const READY_MS = 300_000;
 const CACHE_DIR = '/home/user/.local/share/buildkit';
 
 export function buildkitSettings(env = process.env) {
@@ -116,7 +117,7 @@ async function deletePod() {
   await kubectl(['delete', 'pod', POD, '--ignore-not-found', '--wait=true'], { timeout: 120_000 });
 }
 
-async function ensurePod(onStart) {
+async function ensurePod(onStart, onWait) {
   const want = buildkitPod();
   let pod = await getOrNull('pod', POD);
   const stale = pod && pod.metadata.annotations?.['loop.spec'] !== want.metadata.annotations['loop.spec'] && !buildsRunning();
@@ -129,24 +130,62 @@ async function ensurePod(onStart) {
     try {
       await kubectl(['create', '-f', '-'], { input: JSON.stringify(want) });
     } catch (err) {
+      if (err.quota) throw Object.assign(new Error(`The image builder couldn't start. ${err.message}`), { quota: true });
       if (!/AlreadyExists/.test(err.message)) throw err;
     }
   }
-  await kubectl(['wait', '--for=condition=Ready', `pod/${POD}`, '--timeout=300s'], { timeout: 310_000 });
-  pod = await getOrNull('pod', POD);
+  // In slices, to say so when it's waiting for room in the cluster.
+  const until = Date.now() + READY_MS;
+  let told = false;
+  while (true) {
+    const ready = await kubectl(['wait', '--for=condition=Ready', `pod/${POD}`, '--timeout=10s'], { timeout: 20_000 }).then(() => true, () => false);
+    pod = await getOrNull('pod', POD);
+    if (ready) break;
+    if (!pod) throw new Error('The image builder stopped while it was starting. Try again.');
+    const full = outOfCapacity(pod);
+    if (full && !told) { told = true; onWait?.(`${CAPACITY_WAIT} for the image builder...`); }
+    if (Date.now() > until) {
+      throw full ? capacityError('The image builder couldn\'t start. ') : new Error('The image builder didn\'t start in 5 minutes. Try again.');
+    }
+  }
   if (!pod?.status?.podIP) throw new Error('BuildKit started, but its pod has no address');
   return `tcp://${pod.status.podIP}:${PORT}`;
 }
 
 // The address to give buildctl, starting the daemon first if Loop runs it.
-// onStart() is called when a pod is being created (a cold start).
-export async function buildkitAddr({ onStart } = {}) {
+// onStart() is called when a pod is being created (a cold start), onWait(text)
+// when the cluster has no room for it yet.
+export async function buildkitAddr({ onStart, onWait } = {}) {
   if (!settings.pod) return settings.addr;
   lastUse = Date.now();
-  starting ??= ensurePod(onStart).finally(() => { starting = null; });
+  starting ??= ensurePod(onStart, onWait).finally(() => { starting = null; });
   const addr = await starting;
   lastUse = Date.now();
   return addr;
+}
+
+// If Loop's BuildKit was killed at its memory limit since `since` (ms): {
+// limit (bytes, or null) }; else null.
+export function builderOutOfMemory(pod, since) {
+  const s = pod?.status?.containerStatuses?.find(c => c.name === 'buildkitd');
+  const end = [s?.state?.terminated, s?.lastState?.terminated].find(t => t?.reason === 'OOMKilled' && Date.parse(t.finishedAt) >= Math.floor(since / 1000) * 1000);
+  return end ? { limit: parseQuantity(pod.spec.containers.find(c => c.name === 'buildkitd')?.resources?.limits?.memory) } : null;
+}
+// Asked a few times: the pod's status lags the kill.
+export async function checkBuilderMemory(since, { tries = 4, waitMs = 1000 } = {}) {
+  if (!settings.pod) return null;
+  for (let i = 0; i < tries; i++) {
+    if (i) await new Promise(r => setTimeout(r, waitMs));
+    const oom = builderOutOfMemory(await getOrNull('pod', POD).catch(() => null), since);
+    if (oom) return oom;
+  }
+  return null;
+}
+
+// Stop it now, for the user. Refused (409) while it's needed.
+export async function stopBuildkit() {
+  if (starting || buildsRunning()) throw Object.assign(new Error('An image is being built. Wait a few minutes and try again.'), { status: 409 });
+  await deletePod();
 }
 
 // One check of the idle stop. Exported for tests.

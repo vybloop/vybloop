@@ -7,14 +7,25 @@
 //
 // Sandboxes (agent/shell terminals)
 //   capabilities() -> { kvm, gpu, userns }
-//   sessionCommand({ projectId, type, repoPath, spec, notice }) -> { command, image }
+//   sessionCommand({ projectId, type, repoPath, spec, notice, onStep, onToolsFailed }) ->
+//       { command, image, warning, start }
 //       argv to run in the session's PTY (spec: agent-cli.js sessionSpec), and
 //       the sandbox image it runs on. Builds the image first, in the PTY, when
-//       it isn't cached. notice: text to show in the PTY first.
-//   destroySessions({ projectId, type }) — after the PTYs are destroyed, remove
+//       it isn't cached. notice: text to show in the PTY first. warning: what
+//       the user should know once it runs. start: how the command is getting
+//       on (session-start.js): read() -> { step, imageFailed, detail } | null,
+//       detail() -> '' | 'pull' | 'capacity', failure(detail) -> { reason,
+//       resource?, message }, output({ rest }) -> the image build's new lines,
+//       done()
+//   destroySessions({ projectId, type, wait }) — after the PTYs are destroyed, remove
 //       anything that outlives them. Either field may be omitted (= all).
 //   listSessions() -> [{ projectId, type }]: the sandboxes that exist, attached
 //       to a PTY or not
+//   listRunning() -> { items: [{ kind: agent | shell | dev | release |
+//       buildkit, projectId, state, startedAt, uses }], limits: [{ resource,
+//       used, limit }] } — uses: { resource: n }; resources are limits.memory,
+//       requests.memory (bytes) and requests.cpu (millicores)
+//   stopBuildkit() — throws with .status 409 while a build needs it
 //   sessionOutOfMemory(projectId, type) -> { at, limit } if its sandbox was killed
 //       at its memory limit and not replaced yet, else null
 //   describeSandbox(repoPath) -> { image, built, layers, error, warnings }

@@ -1,7 +1,7 @@
 import './setup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openBuildLog, latestBuildLog, releaseBuildLog, searchBuildLogs } from '../src/build-logs.js';
+import { hasToolsLog, openBuildLog, latestBuildLog, releaseBuildLog, searchBuildLogs } from '../src/build-logs.js';
 import { mergeBuildLines, MAX_PAGE } from '../src/log-merge.js';
 import { parseLogLine } from '../src/runtime/k8s/stacks.js';
 
@@ -24,6 +24,16 @@ test('build logs: kept per build, read while open, searched by time, kind and te
   assert.deepEqual(searchBuildLogs('b', { ...all, kind: 'release', q: 'err!' }).length, 1);
   assert.deepEqual(searchBuildLogs('b', { start: T, end: T + 2000 }).map(l => l.msg), ['[loop] Deploying release 3']);
   assert.deepEqual(searchBuildLogs('none', all), []);
+});
+
+test('build logs: the tools\' are kept apart from the apps\'', () => {
+  assert.equal(hasToolsLog('t'), false);
+  const l = openBuildLog('t', 'tools', null, T);
+  l.add('apt-get', iso(0));
+  l.close();
+  assert.equal(hasToolsLog('t'), true);
+  assert.equal(latestBuildLog('t', 'tools').lines[0].msg, 'apt-get');
+  assert.deepEqual(searchBuildLogs('t', { start: T - 1, end: T + 60_000 }), []);
 });
 
 test('build logs: the latest of a kind, and whether it\'s still going', () => {

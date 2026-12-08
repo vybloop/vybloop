@@ -1,6 +1,10 @@
+import './setup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyPodResources, podResourceSettings, quotaMessage, parseQuantity } from '../src/runtime/k8s/resources.js';
+import { applyPodResources, podResourceSettings, quotaMessage, quotaShortage, outOfCapacity, podUses, parseQuantity } from '../src/runtime/k8s/resources.js';
+import { runningItem, quotaLimits } from '../src/runtime/k8s/running.js';
+import { noteBuildLine, buildError } from '../src/runtime/k8s/stacks.js';
+import { builderOutOfMemory } from '../src/runtime/k8s/buildkit.js';
 import { translateStack } from '../src/runtime/k8s/compose.js';
 import { storageMounter } from '../src/runtime/k8s/instance.js';
 
@@ -61,8 +65,62 @@ test('stacks and releases: compose\'s deploy.resources stay, the rest from the k
 });
 
 test('quota refusals, said plainly', () => {
-  const err = 'Error from server (Forbidden): error when creating "STDIN": pods "sbx-agent-demo" is forbidden: exceeded quota: tenant, requested: requests.cpu=100m,requests.memory=256Mi, used: requests.cpu=950m,requests.memory=1Gi, limited: requests.cpu=1,requests.memory=2Gi';
-  assert.equal(quotaMessage(err), "Not enough room left in this Loop's resource quota (CPU requests: 950m of 1 in use, this needs 100m; memory requests: 1Gi of 2Gi in use, this needs 256Mi). Stop something that's running (a stack, a release, a terminal or an agent session) to free some.");
-  assert.equal(quotaMessage('pods "x" is forbidden: violates PodSecurity'), null);
+  const refusal = (req, used, lim) => `Error from server (Forbidden): error when creating "STDIN": pods "sbx-agent-demo" is forbidden: exceeded quota: tenant, requested: ${req}, used: ${used}, limited: ${lim}`;
+  const mem = quotaShortage(refusal('limits.memory=4Gi', 'limits.memory=30Gi', 'limits.memory=32Gi'));
+  assert.equal(mem.resource, 'limits.memory');
+  assert.equal(mem.message, "You've reached your resource limit: 30 GiB of your 32 GiB memory allocation is in use, and this needs 4 GiB. Stop something you don't need (account menu, \"What's running\"), then try again.");
+  const two = quotaShortage(refusal('requests.cpu=100m,requests.memory=256Mi', 'requests.cpu=950m,requests.memory=2Gi', 'requests.cpu=1,requests.memory=2Gi'));
+  assert.match(two.message, /0\.95 CPU of the 1 CPU set aside for you is taken, and this needs 0\.1 CPU; 2 GiB of the 2 GiB of memory set aside/);
+  assert.match(quotaMessage(refusal('pods=1', 'pods=30', 'pods=30')), /pods: 30 of 30 taken/);
+  assert.equal(quotaShortage('pods "x" is forbidden: violates PodSecurity'), null);
   assert.equal(quotaMessage(undefined), null);
+});
+
+const unschedulable = message => ({ status: { phase: 'Pending', conditions: [{ type: 'PodScheduled', status: 'False', reason: 'Unschedulable', message }] } });
+
+test('no room in the cluster is told apart from other reasons a pod waits', () => {
+  assert.equal(outOfCapacity(unschedulable('0/3 nodes are available: 3 Insufficient memory.')), true);
+  assert.equal(outOfCapacity(unschedulable('0/3 nodes are available: 3 node(s) had untolerated taint.')), false);
+  assert.equal(outOfCapacity({ status: { phase: 'Failed', reason: 'Evicted', message: 'The node was low on resource: memory.' } }), true);
+  assert.equal(outOfCapacity({ status: { phase: 'Failed', reason: 'Evicted', message: 'Pod ephemeral local storage usage exceeds the limit' } }), false);
+  assert.equal(outOfCapacity({ status: { phase: 'Running' } }), false);
+  assert.equal(outOfCapacity(null), false);
+});
+
+test('what a pod counts for: its containers, or a larger init container', () => {
+  const c = (mem, cpu) => ({ resources: { limits: { memory: mem }, requests: { memory: '128Mi', cpu } } });
+  assert.deepEqual(podUses({ containers: [c('3Gi', '200m')], initContainers: [c('4Gi', '50m')] }),
+    { 'limits.memory': 4096 * MiB, 'requests.memory': 128 * MiB, 'requests.cpu': 200 });
+  assert.equal(podUses({ containers: [c('1Gi', '1'), c('1Gi', '1')] })['limits.memory'], 2048 * MiB);
+  assert.equal(podUses({ containers: [{}] })['limits.memory'], 0);
+});
+
+test('the running list: kinds, states, and the fullest of each limit', () => {
+  const pod = (labels, phase = 'Running') => ({ metadata: { labels, creationTimestamp: 't' }, spec: { containers: [{ name: 'a' }] }, status: { phase, containerStatuses: [{ state: { running: {} }, restartCount: 0 }] } });
+  const item = runningItem(pod({ 'loop.kind': 'session', 'loop.session': 'agent', 'loop.project': 'demo' }));
+  assert.deepEqual([item.kind, item.projectId, item.state], ['agent', 'demo', 'running']);
+  assert.equal(runningItem(pod({ 'loop.kind': 'stack', 'loop.stack': 'release', 'loop.project': 'demo' })).kind, 'release');
+  assert.equal(runningItem(pod({ 'loop.kind': 'buildkit' })).kind, 'buildkit');
+  assert.equal(runningItem(pod({ 'loop.kind': 'install' })), null);
+  assert.equal(runningItem(pod({ 'loop.kind': 'session', 'loop.session': 'agent' }, 'Failed')), null);
+  assert.deepEqual(quotaLimits([
+    { status: { hard: { 'limits.memory': '32Gi', pods: '30' }, used: { 'limits.memory': '28Gi', pods: '7' } } },
+    { status: { hard: { 'limits.memory': '64Gi', cpu: '1' }, used: { 'limits.memory': '28Gi', cpu: '800m' } } },
+  ]), [{ resource: 'limits.memory', used: 28 * 2 ** 30, limit: 32 * 2 ** 30 }, { resource: 'requests.cpu', used: 800, limit: 1000 }]);
+});
+
+test('why a build failed: the builder\'s memory, the disk, or the build itself', () => {
+  const seen = lines => { const s = {}; for (const l of lines) noteBuildLine(s, l); return s; };
+  assert.equal(seen(['ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 137']).lost, true);
+  assert.equal(seen(['error: failed to receive status: rpc error: code = Unavailable desc = error reading from server: EOF']).lost, true);
+  assert.deepEqual(seen(['npm ERR! code 1']), {});
+  assert.match(buildError({ code: 1, oom: { limit: 3 * 2 ** 30 } }).message, /ran out of memory \(its limit is 3 GiB\)/);
+  assert.match(buildError({ code: 1, seen: seen(['write /x: no space left on device']) }).message, /disk space/);
+  assert.match(buildError({ code: 1 }).message, /exit code 1/);
+
+  const at = Date.parse('2026-01-01T00:00:10Z');
+  const pod = { spec: { containers: [{ name: 'buildkitd', resources: { limits: { memory: '3Gi' } } }] },
+    status: { containerStatuses: [{ name: 'buildkitd', state: { running: {} }, lastState: { terminated: { reason: 'OOMKilled', finishedAt: '2026-01-01T00:00:10Z' } } }] } };
+  assert.deepEqual(builderOutOfMemory(pod, at + 400), { limit: 3 * 2 ** 30 });
+  assert.equal(builderOutOfMemory(pod, at + 5000), null, 'an earlier build\'s');
 });

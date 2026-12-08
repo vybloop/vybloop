@@ -405,7 +405,7 @@ each with `project` (the pod's `loop.project` label: the project id, workstreams
 
 The **Logs** page shows dev's output or the release's: **Live**, or, with `LOOP_LOGS_URL` set, the last 1 hour to 7 days; by source (Build and each compose service); with a case-insensitive text search; newest at the bottom. Lines can be selected, then copied or sent to the agent's prompt (pasted, never submitted; labelled as data).
 
-- **Builds** are kept by Loop: each Run/Restart's and each deploy's output in `/data/<id>/build-logs` (the newest 20 and 50, at most 1 MB each), outside the repo and every sandbox mount. `log-merge.js` puts them among the history's lines, for the page and the agent alike.
+- **Builds** are kept by Loop: each Run/Restart's and each deploy's output in `/data/<id>/build-logs` (the newest 20 and 50, at most 1 MB each), and each build of the project's tools (its sandbox image; the newest 10, copied from the session's PTY script by `followStart()`), which the Logs page shows as **Tools** (`GET /api/projects/:id/tools-log`, the latest), also for a project with no compose file. All of it is outside the repo and every sandbox mount. `log-merge.js` puts them among the history's lines, for the page and the agent alike.
 - **Live** is the dev stack's SSE stream (`log-manager.js`), or the release's recent output, polled.
 - **History**: Loop collects and stores no app output. Something that reads the stack and release pods' container logs keeps it, and answers `GET <url>/search?project=&kind=&q=&service=&start=&end=&limit=` (times in ms; `kind` absent means both; `service` repeats, absent means all) with `{ lines: [{ time, msg, kind, service }], more }` newest first, optionally with `notice` (a sentence the page shows, e.g. that lines were dropped), `off: true` (it keeps nothing for this Loop) and `manageUrl` (an http(s) link where that's changed). Optionally it also answers `GET <url>/counts` (the same filters, plus `step` in ms) with `{ counts, matches? }`, lines per step, for the chart above the lines; a 404 means no chart. `LOOP_LOGS_TOKEN_FILE` is sent as bearer, as for the GitHub broker. A 400 or 429 answer's `error` is shown as is; anything else is "not available right now".
 
@@ -462,6 +462,18 @@ At a sandbox's memory limit the kernel kills all of it, the agent included: kube
 - **After a whole sandbox was killed** (`OOMKilled`, read from the container's state: the pod's phase can lag), `getOrCreateSession()` says so in the new terminal and resumes the agent's conversation as after idle reaping, and tells it what happened (Claude Code in its system prompt, the others through `LOOP_START_NOTE`). It doesn't prompt the agent to go on by itself, which could loop.
 
 Either way the project page shows a card under the agent's terminal until it's dismissed (`memory` SSE event, also in the `/events` snapshot; `DELETE /api/projects/:id/memory-notice`; `loop-memory-notice.js`). Only the latest notice per project is kept, in memory.
+
+### Starting a sandbox — `backend/src/session-start.js`, `loop-sandbox-start.js`
+
+The project screen covers a terminal until its session is ready, with the steps so far, why it failed, or that it was stopped. The session's PTY script (`SESSION_SCRIPT`) writes each step to a state file; `followStart()` reads it, adds what the pod waits for (its image, or a node with room), and `createStartStatus()` sends it on the terminal's WebSocket as JSON **text** frames (terminal output is binary). Ready means the agent or shell has drawn something since the script scrolled its own output away and attached (`hasContent()`), not a hook: a CLI asking for a sign-in runs none. A sandbox that was already running is ready at once, a silent one after 30 s.
+
+After `failed` and `stopped` the socket closes with 4002 or 4001 and the page waits for the user: every connection starts the sandbox, so reconnecting would undo a Stop. What the user reads never contains the cluster's own words; those go to Loop's log, and to the terminal behind "Show output".
+
+### Running short — `runtime/k8s/resources.js`, `runtime/k8s/running.js`
+
+Two shortages, always told apart: the namespace's **quota** (`quotaShortage()`: the user can stop something) and the cluster's **capacity** (`outOfCapacity()`: the pod can't be scheduled, or was evicted from a node that ran low). Every failed Run or deploy ends its build log with the reason (`Failed to start: …`), also for a BuildKit pod that can't start, was killed at its memory limit, or ran out of disk. An error from `kubectl` carries a `userMessage` to show instead of its own text.
+
+**What's running** (`loop-running-dialog.js`: the account menu, and a sandbox with no room to start) lists every agent, shell, dev stack, release and the BuildKit pod (`GET /api/running`) with what each counts for in the quota, and stops one (`POST /api/running/stop { kind, projectId }`, which answers once its pod is gone). An agent stopped there resumes its conversation, as after idle reaping. Without a quota, or without access to `resourcequotas`, the list has no amounts.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 

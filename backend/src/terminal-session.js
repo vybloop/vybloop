@@ -4,11 +4,13 @@ import { promisify } from 'util';
 import { randomBytes } from 'crypto';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { drawn } from './session-start.js';
 
 const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+const ATTACH_MARK = '\x1b]777;loop-attach\x07';
 const TMUX_CONF = join(__dirname, '../tmux.conf');
 
 // Prefix every tmux invocation with -f <conf> -u (force UTF-8)
@@ -40,6 +42,16 @@ export class TerminalSession {
       return Number(stdout.trim()) * 1000 || this.startedAt;
     } catch {
       return this.startedAt;
+    }
+  }
+
+  // Whether there's anything on the screen.
+  async hasContent() {
+    try {
+      const { stdout } = await execFileAsync('tmux', tmuxArgs('capture-pane', '-p', '-t', this.sessionKey));
+      return drawn(stdout);
+    } catch {
+      return false;
     }
   }
 
@@ -148,13 +160,14 @@ export class TerminalSession {
     this.onExit?.();
   }
 
-  async destroy() {
+  // code, reason: what the clients' sockets close with.
+  async destroy({ code, reason } = {}) {
     this.alive = false;
     clearTimeout(this._monitorTimer);
     for (const [ws, { pty: p, clientSessionName }] of this.clients) {
       try { p.kill(); } catch {}
       execFile('tmux', tmuxArgs('kill-session', '-t', clientSessionName), () => {});
-      if (ws.readyState === 1) ws.close();
+      if (ws.readyState === 1) ws.close(code, reason);
     }
     this.clients.clear();
     try { await execFileAsync('tmux', tmuxArgs('kill-session', '-t', this.sessionKey)); } catch {}
@@ -173,11 +186,17 @@ export class DirectSession {
     this._pty = null;
     this._clients = new Set();
     this._lastOutput = 0;
+    this._early = '';       // output up to the mark (its tail)
+    this._opening = null;   // the first output after it
   }
 
   get clientCount() { return this._clients.size; }
 
   async lastActivity() { return this._lastOutput; }
+
+  // Whether the session has drawn anything since its start script's mark
+  // (runtime/k8s/sessions.js, OSC 777).
+  async hasContent() { return this._opening !== null && drawn(this._opening); }
 
   async start() {
     const [file, ...args] = this.command;
@@ -197,6 +216,7 @@ export class DirectSession {
     this._pty.onData(data => {
       this._lastOutput = Date.now();
       this.onOutput?.();
+      this._noteOpening(data);
       const buf = Buffer.from(data);
       for (const ws of this._clients) {
         if (ws.readyState === 1) ws.send(buf);
@@ -214,6 +234,18 @@ export class DirectSession {
       this._clients.clear();
       this.onExit?.();
     });
+  }
+
+  _noteOpening(data) {
+    if (this._opening !== null) {
+      if (this._opening.length < 4096) this._opening += data;
+      return;
+    }
+    this._early = (this._early + data).slice(-65536);
+    const at = this._early.indexOf(ATTACH_MARK);
+    if (at === -1) return;
+    this._opening = this._early.slice(at + ATTACH_MARK.length);
+    this._early = '';
   }
 
   async attach(ws) {
@@ -234,7 +266,7 @@ export class DirectSession {
     }
   }
 
-  async destroy() {
+  async destroy({ code, reason } = {}) {
     this.alive = false;
     // SIGTERM, then SIGKILL as the backstop if the session command ignores it
     // (node-pty's default, SIGHUP, is ignored by some commands).
@@ -245,7 +277,7 @@ export class DirectSession {
       setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} }, 5000).unref?.();
     }
     for (const ws of this._clients) {
-      if (ws.readyState === 1) ws.close();
+      if (ws.readyState === 1) ws.close(code, reason);
     }
     this._clients.clear();
   }

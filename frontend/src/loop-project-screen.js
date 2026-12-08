@@ -12,7 +12,10 @@ import './loop-setup-page.js';
 import { tipDone, tipStyles } from './loop-tip.js';
 import './loop-agent-access.js';
 import './loop-memory-notice.js';
-import { PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './project-views.js';
+import './loop-running-dialog.js';
+import { nextStart } from './loop-sandbox-start.js';
+import { AGENTS, agentId } from './agents.js';
+import { APPS, PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './project-views.js';
 import {
   iconPlay, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
@@ -154,6 +157,10 @@ class LoopProjectScreen extends LitElement {
     _agentPending: { state: true },
     _agentRead: { state: true },
     _memoryNotice: { state: true },
+    _starts: { state: true },
+    _toolsLog: { state: true },
+    _startOutput: { state: true },
+    _runningFor: { state: true },
     _dragOverFiles: { state: true },
     _dropTargetDir: { state: true },
     _draggingPath: { state: true },
@@ -979,6 +986,12 @@ class LoopProjectScreen extends LitElement {
       font-size: 13px;
       line-height: 1.6;
     }
+    .start-warning {
+      position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 4; display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px;
+      background: var(--bg-2); border: 1px solid oklch(0.78 0.16 65 / 0.5); border-radius: var(--radius); font: 13px/1.45 var(--font-sans); color: var(--fg-1);
+    }
+    .start-warning span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .start-warning button { flex: none; height: 32px; padding: 0 12px; font: 13px var(--font-sans); border-radius: var(--radius-sm); border: 1px solid var(--line); background: transparent; color: var(--fg-1); cursor: pointer; }
     .agent-tag {
       display: inline-flex;
       align-items: center;
@@ -1739,6 +1752,14 @@ class LoopProjectScreen extends LitElement {
     this._shellTerm = null;
     this._shellFit = null;
     this._shellWs = null;
+    // Each terminal's sandbox (loop-sandbox-start.js nextStart); null: not
+    // heard from yet. Its terminal is covered until it's ready.
+    this._starts = { agent: null, shell: null };
+    this._startOutput = '';   // the terminal whose output shows anyway
+    this._startDrops = { agent: 0, shell: 0 };
+    this._dismissedWarnings = new Set();
+    this._toolsLog = false;   // a build of the project's tools is kept
+    this._runningFor = null;  // 'What\'s running' is open: { kind, resource }
     this._mq = window.matchMedia('(max-width: 768px)');
     this._narrow = this._mq.matches;
     this._inputOpen = false;
@@ -1902,7 +1923,7 @@ class LoopProjectScreen extends LitElement {
       // If project arrived after firstUpdated (e.g. page refresh), #xterm-container
       // wasn't in the DOM yet when firstUpdated ran, so initialize now.
       if (!this._term) this._initTerminal();
-      else if (!this._termWs || switched) this._connectWs();
+      else if (switched || (!this._termWs && !this._startHeld('agent'))) this._connectWs();
       if (switched) {
         this._agentDoneUnseen = false;
         this._setAgentBusy(null); // the new project's SSE snapshot re-sends it
@@ -1932,7 +1953,7 @@ class LoopProjectScreen extends LitElement {
         // Created on first activation; reconnected if the socket dropped while
         // the tab was hidden.
         if (!this._shellTerm) this._initTerminal('shell');
-        else if (!this._shellWs) this._connectWs('shell');
+        else if (!this._shellWs && !this._startHeld('shell')) this._connectWs('shell');
         requestAnimationFrame(() => this._shellFit?.fit());
       }
       if (this._activeTab === 'changes') {
@@ -1979,6 +2000,11 @@ class LoopProjectScreen extends LitElement {
     }
     this._term?.reset();
     this._disposeShellTerminal();
+    this._starts = { agent: null, shell: null };
+    this._startOutput = '';
+    this._startDrops = { agent: 0, shell: 0 };
+    this._toolsLog = false;
+    this._runningFor = null;
     this._files = [];
     this._fileTree = null;
     this._remoteStatus = null;
@@ -2220,6 +2246,77 @@ class LoopProjectScreen extends LitElement {
     el.addEventListener('touchcancel', end, { capture: true });
   }
 
+  // Whether a terminal waits for the user: its sandbox was stopped or didn't
+  // start, and connecting would start it again.
+  _startHeld(kind) {
+    return ['failed', 'stopped'].includes(this._starts[kind]?.state);
+  }
+
+  // How far a terminal's sandbox is, from the server (session-start.js).
+  _onStart(kind, status, ws) {
+    const prev = this._starts[kind];
+    const next = nextStart(prev, status);
+    this._starts = { ...this._starts, [kind]: next };
+    if (next.state === 'ready') {
+      this._startDrops[kind] = 0;
+      if (this._startOutput === kind) this._startOutput = '';
+      this._nudge(kind, ws, 1000);
+    } else if (next.step === 'open' && prev?.step !== 'open') {
+      // Its first drawing may have come before anyone was attached.
+      this._nudge(kind, ws, 3000, true);
+    }
+  }
+
+  // HACK: send Ctrl-L and a resize to trigger a redraw. The Ctrl-L causes Claude
+  // Code to repaint the screen, and the resize nudges the PTY into the correct
+  // dimensions after layout settles. A proper fix would require full TTY output
+  // record/replay so reconnecting clients see current state.
+  // No Ctrl-L for the shell: there it would just wipe the visible scrollback.
+  _nudge(kind, ws, ms, again = false) {
+    setTimeout(() => {
+      const isAgent = kind === 'agent';
+      if (ws.readyState !== WebSocket.OPEN || (isAgent ? this._termWs : this._shellWs) !== ws) return;
+      if (again && this._starts[kind]?.step !== 'open') return;
+      const term = isAgent ? this._term : this._shellTerm;
+      (isAgent ? this._termFit : this._shellFit)?.fit();
+      if (isAgent) ws.send(JSON.stringify({ type: 'input', data: '\x0c' }));
+      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      if (again) this._nudge(kind, ws, ms, true);
+    }, ms);
+  }
+
+  _retryStart(kind) {
+    this._starts = { ...this._starts, [kind]: null };
+    this._startOutput = '';
+    this._startDrops[kind] = 0;
+    if (!(kind === 'agent' ? this._termWs : this._shellWs)) this._connectWs(kind);
+  }
+
+  // Closing "What's running" after stopping something: there may be room now
+  // for whatever had none.
+  _closeRunning({ stopped }) {
+    this._runningFor = null;
+    if (!stopped) return;
+    for (const kind of ['agent', 'shell']) {
+      if (this._starts[kind]?.state === 'failed' && this._starts[kind].reason === 'quota') this._retryStart(kind);
+    }
+  }
+
+  _renderStart(kind) {
+    const status = this._starts[kind];
+    if (status?.state === 'ready') {
+      if (!status.warning || this._dismissedWarnings.has(status.warning)) return '';
+      return html`<div class="start-warning" role="status"><span>${status.warning}</span>
+        ${status.toolsFailed ? html`<button @click=${() => this._openLogs('tools')}>See log</button>` : ''}
+        <button @click=${() => { this._dismissedWarnings.add(status.warning); this.requestUpdate(); }}>Dismiss</button></div>`;
+    }
+    return html`<loop-sandbox-start .status=${status} kind=${kind} agent=${AGENTS.find(a => a.id === agentId(this.project?.agentCli)).label}
+      ?output=${this._startOutput === kind}
+      @retry=${() => this._retryStart(kind)}
+      @running=${() => { this._runningFor = { kind, resource: status?.resource ?? '' }; }}
+      @output=${() => { this._startOutput = this._startOutput === kind ? '' : kind; }}></loop-sandbox-start>`;
+  }
+
   _connectWs(kind = 'agent') {
     if (!this.project) return;
     const isAgent = kind === 'agent';
@@ -2236,36 +2333,31 @@ class LoopProjectScreen extends LitElement {
       fit?.fit();
       const { cols, rows } = term;
       ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-
-      setTimeout(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          fit?.fit();
-          const { cols, rows } = term;
-          // HACK: Send Ctrl-L then a delayed resize to trigger a redraw on reconnect.
-          // The Ctrl-L causes Claude Code to repaint the screen, and the resize nudges
-          // the PTY into the correct dimensions after layout settles. A proper fix would
-          // require full TTY output record/replay so reconnecting clients see current state.
-          // Not for the shell: there Ctrl-L would just wipe the visible scrollback.
-          if (isAgent) ws.send(JSON.stringify({ type: 'input', data: '\x0c' }));
-          ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-        }
-      }, 1000);
     };
 
     ws.onmessage = ({ data }) => {
-      if (data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(data));
-      } else {
-        term.write(data);
+      // Text frames are Loop's, binary ones the terminal's.
+      if (!(data instanceof ArrayBuffer)) {
+        const { type, ...status } = JSON.parse(data);
+        if (type === 'sandbox' && (isAgent ? this._termWs : this._shellWs) === ws) this._onStart(kind, status, ws);
+        return;
       }
+      term.write(new Uint8Array(data));
       if (isAgent) this._scheduleLinkScan();
     };
 
     ws.onclose = () => {
+      if ((isAgent ? this._termWs : this._shellWs) !== ws) return;
       if (isAgent) this._termWs = null; else this._shellWs = null;
+      if (this._startHeld(kind)) return;
+      // It opened but ended before it drew anything, again and again.
+      if (this._starts[kind]?.step === 'open' && ++this._startDrops[kind] >= 3) {
+        this._starts = { ...this._starts, [kind]: { state: 'failed', reason: 'error', message: 'The sandbox is having trouble starting. Check back in a few minutes.' } };
+        return;
+      }
       term.write('\r\n\x1b[31m[Disconnected — reconnecting…]\x1b[0m\r\n');
       setTimeout(() => {
-        if (isAgent ? this._term : this._shellTerm) this._connectWs(kind);
+        if ((isAgent ? this._term : this._shellTerm) === term && !(isAgent ? this._termWs : this._shellWs) && !this._startHeld(kind)) this._connectWs(kind);
       }, 3000);
     };
 
@@ -2274,8 +2366,10 @@ class LoopProjectScreen extends LitElement {
     dataDisposable?.dispose();
     resizeDisposable?.dispose();
 
+    // Nothing typed reaches a sandbox that isn't ready: it would go to the
+    // script starting it.
     const onData = term.onData(data => {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws.readyState === WebSocket.OPEN && this._starts[kind]?.state === 'ready') {
         ws.send(JSON.stringify({ type: 'input', data }));
       }
     });
@@ -3331,6 +3425,7 @@ class LoopProjectScreen extends LitElement {
     // Something in a sandbox ran out of memory (loop-memory-notice.js).
     this._sse.addEventListener('memory', (e) => { this._memoryNotice = JSON.parse(e.data).notice; });
     this._sse.addEventListener('agent-read', (e) => { this._agentRead = JSON.parse(e.data); });
+    this._sse.addEventListener('tools-log', (e) => { this._toolsLog = JSON.parse(e.data).kept; });
     this._sse.addEventListener('agent-busy', (e) => {
       this._setAgentBusy(JSON.parse(e.data).busy);
     });
@@ -3441,7 +3536,7 @@ class LoopProjectScreen extends LitElement {
   // The pages this project has. Workstreams don't deploy.
   get _pages() {
     const app = this.project?.hasCompose;
-    return ['work', ...(app ? ['logs'] : []), ...(app && this._config.resourceHistory ? ['metrics'] : []), ...(this._canDeploy ? ['release'] : []), 'setup'];
+    return ['work', ...(app || this._toolsLog ? ['logs'] : []), ...(app && this._config.resourceHistory ? ['metrics'] : []), ...(this._canDeploy ? ['release'] : []), 'setup'];
   }
 
   get _page() { return this._pages.includes(this._mode) ? this._mode : 'work'; }
@@ -3594,16 +3689,22 @@ class LoopProjectScreen extends LitElement {
     return !this._narrow && this._agentDocked && (this._page === 'logs' || this._page === 'metrics');
   }
 
+  // What Logs can show, and what it shows of that.
+  get _logApps() {
+    return [...(this.project?.hasCompose ? APPS : []), ...(this._toolsLog ? [['tools', 'Tools']] : [])];
+  }
+
   _renderView(what, compact) {
     const v = this._view;
     const common = { agentSet: !!this._mine, agentHidden: !compact && !this._narrow && !this._agentVisible };
     if (what === 'logs') {
-      return html`<loop-logs-view ?compact=${compact || this._narrow} .project=${this.project} .app=${v.app} .range=${v.range} .q=${v.q}
+      const apps = this._logApps;
+      return html`<loop-logs-view ?compact=${compact || this._narrow} .project=${this.project} .apps=${apps} .app=${apps.some(([id]) => id === v.app) ? v.app : apps[0]?.[0] ?? 'dev'} .range=${v.range} .q=${v.q}
         .release=${this._release} .history=${!!this._config.logHistory} .agentSet=${common.agentSet} .agentHidden=${common.agentHidden}
         @view-change=${e => this._changeView(e.detail)} @my-filters=${this._myFilters}
         @show-agent=${() => this._dockAgent(true)} @send-to-agent=${e => this._sendToAgent(e.detail.text)}></loop-logs-view>`;
     }
-    return html`<loop-metrics-view ?compact=${compact} .project=${this.project} .app=${v.app} .range=${v.range} .metric=${v.metric}
+    return html`<loop-metrics-view ?compact=${compact} .project=${this.project} .app=${v.app === 'tools' ? 'dev' : v.app} .range=${v.range} .metric=${v.metric}
       .release=${this._release} .agentSet=${common.agentSet} .agentHidden=${common.agentHidden}
       @view-change=${e => this._changeView(e.detail)} @my-filters=${this._myFilters} @show-agent=${() => this._dockAgent(true)}></loop-metrics-view>`;
   }
@@ -4621,6 +4722,7 @@ class LoopProjectScreen extends LitElement {
   _sendMobileInput() {
     const text = this._mobileInput;
     if (!text.trim()) return;
+    if (this._starts[this._activeTab === 'shell' ? 'shell' : 'agent']?.state !== 'ready') return; // keep the text
     const ws = this._activeTermWs();
     if (ws?.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'input', data: text + '\r' }));
@@ -5427,6 +5529,7 @@ class LoopProjectScreen extends LitElement {
 
           <div class="terminal-body" style="display:${this._activeTab === 'agent' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative">
             <div id="xterm-container"></div>
+            ${this._renderStart('agent')}
             ${this._claudeLink ? html`
               <div class="claude-link-toast">
                 <span class="claude-link-icon">${iconExternal}</span>
@@ -5446,6 +5549,7 @@ class LoopProjectScreen extends LitElement {
           </div>
           <div class="terminal-body" style="display:${this._activeTab === 'shell' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative">
             <div id="xterm-shell-container"></div>
+            ${this._renderStart('shell')}
             ${this._renderOsc52Toast('shell')}
           </div>
           ${this._narrow && this._activeTab === 'changes' ? this._renderSidebar(true) : ''}
@@ -5482,6 +5586,7 @@ class LoopProjectScreen extends LitElement {
       </div>
 
       ${this._renderLightbox()}
+      ${this._runningFor ? html`<loop-running-dialog resource=${this._runningFor.resource} @close=${e => this._closeRunning(e.detail)}></loop-running-dialog>` : ''}
 
       ${this._dialog ? html`
         <div class="dialog-overlay" @click=${() => this._dialog = null}>
@@ -5495,7 +5600,8 @@ class LoopProjectScreen extends LitElement {
       ${this._renderChangesContextMenu()}
       ${this._renderPanelMenu()}
 
-      ${this._narrow && page === 'work' && !this._pane.open && this._activeTab !== 'changes' && !this._isFilePath(this._activeTab) ? html`
+      ${this._narrow && page === 'work' && !this._pane.open && this._activeTab !== 'changes' && !this._isFilePath(this._activeTab)
+        && this._starts[this._activeTab === 'shell' ? 'shell' : 'agent']?.state === 'ready' ? html`
         ${this._inputOpen ? html`
           <div class="mobile-input-backdrop" @click=${() => this._inputOpen = false}></div>
           <div class="mobile-input-bar">

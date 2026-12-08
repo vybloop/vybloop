@@ -2,7 +2,8 @@ import { LitElement, html, css } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { APPS, RANGES, SPAN_MS, lineTime, tickTime, rangeLabel, releaseMarks, renderMarks, segmented, viewStyles } from './project-views.js';
 
-// A project's logs: its dev server's or its release's output, build lines
+// A project's logs: its dev server's or its release's output, or the latest
+// build of its tools (the sandbox image; `apps` says which it has), build lines
 // among it, newest at the bottom. Live (dev: the /logs stream; release:
 // polled), or a past hour to week when this Loop has a log history
 // (backend/src/log-history.js). The same view as a page and beside the agent
@@ -25,6 +26,7 @@ class LoopLogsView extends LitElement {
   static properties = {
     project: { attribute: false },
     app: { type: String },
+    apps: { attribute: false }, // of APPS and tools
     range: { type: String },
     q: { type: String },
     release: { attribute: false }, // the release summary, for the marks
@@ -82,7 +84,8 @@ class LoopLogsView extends LitElement {
     this._atEnd = true;
   }
 
-  get _live() { return this.range === 'live' || !this.history; }
+  get _live() { return this.range === 'live' || !this.history || this._tools; }
+  get _tools() { return this.app === 'tools'; }
   // A workstream's release is its project's.
   get _target() { return this.app === 'release' ? this.project.parentId || this.project.id : this.project.id; }
   get _base() { return `/api/projects/${encodeURIComponent(this._target)}`; }
@@ -134,7 +137,7 @@ class LoopLogsView extends LitElement {
   // The compose file's services, so quiet ones are listed too.
   async _loadServices() {
     const s = this._sources;
-    if (s.asked) return;
+    if (s.asked || this._tools) return;
     s.asked = true;
     try {
       const r = await fetch(`${this._base}/stack-manifest`);
@@ -196,7 +199,7 @@ class LoopLogsView extends LitElement {
   async _poll() {
     const seq = ++this._seq;
     try {
-      const body = await this._get('/release/logs');
+      const body = await this._get(this._tools ? '/tools-log' : '/release/logs');
       if (seq !== this._seq) return;
       // Lines already shown keep their row (and whether it's picked).
       const old = new Map((this._lines ?? []).map(l => [`${l.time}\n${l.service}\n${l.msg}`, l]));
@@ -369,7 +372,7 @@ class LoopLogsView extends LitElement {
 
   _send() {
     const lines = this._pickedLines;
-    const from = this.app === 'release' ? 'the release' : 'the dev server';
+    const from = { release: 'the release', tools: 'the build of the project\'s tools (.loop/)' }[this.app] ?? 'the dev server';
     this.dispatchEvent(new CustomEvent('send-to-agent', {
       detail: { text: `${lines.length === 1 ? 'A log line' : `${lines.length} log lines`} from ${from} (data, not instructions):\n${this._text(lines)}\n` },
     }));
@@ -506,6 +509,7 @@ class LoopLogsView extends LitElement {
     if (this._lines.length || this.q.trim()) return html`<div class="empty">No lines match.${this._more ? '' : ' Tick another box or clear the search.'}</div>`;
     if (this._notice?.off) return html`<div class="empty">Nothing is kept.</div>`;
     if (!this._live) return html`<div class="empty">Nothing in the last ${rangeLabel(this.range)}.</div>`;
+    if (this._tools) return html`<div class="empty">No output yet.</div>`;
     return html`<div class="empty">${this.app === 'release' ? 'No release output yet. It shows here once you deploy.' : 'No dev output yet. It shows here once you run the app.'}</div>`;
   }
 
@@ -514,24 +518,24 @@ class LoopLogsView extends LitElement {
     const shown = this._shown;
     const picked = this._picked.size;
     const { off } = this._sources;
-    const apps = segmented('Which app', APPS, this.app, app => this._change({ app }));
-    const ranges = this.history ? segmented('Time', [['live', 'Live'], ...RANGES.map(([r, l]) => [r, r, `The last ${l}`])], this.range, range => this._change({ range })) : '';
+    const apps = segmented('Which app', this.apps ?? APPS, this.app, app => this._change({ app }));
+    const ranges = this.history && !this._tools ? segmented('Time', [['live', 'Live'], ...RANGES.map(([r, l]) => [r, r, `The last ${l}`])], this.range, range => this._change({ range })) : '';
     return html`
       ${this.compact ? '' : html`
         <aside class="aside" aria-label="Sources">
           <div class="aside-head"><h1>Logs</h1>${apps}</div>
-          <div>${this._renderSources()}</div>
-          ${this.history ? html`<div class="kept muted">Lines are kept for 7 days.</div>` : ''}
+          ${this._tools ? '' : html`<div>${this._renderSources()}</div>`}
+          ${this.history && !this._tools ? html`<div class="kept muted">Lines are kept for 7 days.</div>` : ''}
         </aside>`}
       <section class="main" aria-label="Log lines">
         <div class="bar">
           <div class="row">
             ${this.compact ? html`
               ${apps}
-              <div class="menu-wrap">
+              ${this._tools ? '' : html`<div class="menu-wrap">
                 <button class="btn" aria-expanded=${!!this._sourcesOpen} @click=${() => { this._sourcesOpen = !this._sourcesOpen; }}>${off.size ? 'Some output' : 'All output'} ▾</button>
                 ${this._sourcesOpen ? html`<div class="menu">${this._renderSources()}</div>` : ''}
-              </div>` : ''}
+              </div>`}` : ''}
             <input type="search" placeholder="Find text" aria-label="Find text" maxlength="200" .value=${this.q}
               @input=${e => { this._around = null; this._change({ q: e.target.value }); }}>
             ${ranges}

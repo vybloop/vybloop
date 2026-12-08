@@ -3,7 +3,7 @@ import { runtime } from './runtime/index.js';
 const MAX_BYTES = 1024 * 1024; // 1MB rolling window
 
 // Strip common ANSI escape sequences
-function stripAnsi(str) {
+export function stripAnsi(str) {
   return str
     .replace(/\x1b\[[0-9;]*[mGKHFABCDEFsu]/g, '')
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')

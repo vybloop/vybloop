@@ -5,13 +5,17 @@
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { instance } from './instance.js';
-import { quotaMessage } from './resources.js';
+import { quotaShortage } from './resources.js';
+
+// What a user sees of any other failed call: the cluster's own words go to
+// Loop's log (callers log err.message).
+const INTERNAL = 'Something went wrong. Try again in a few minutes.';
 
 // A failed call's error; the API server's quota refusal said plainly (the
 // original stays in `stderr`).
 function failure(err, code) {
-  const quota = quotaMessage(err);
-  return Object.assign(new Error(quota || err.trim() || `kubectl exited with ${code}`), { stderr: err, quota: !!quota });
+  const quota = quotaShortage(err);
+  return Object.assign(new Error(quota?.message || err.trim() || `kubectl exited with ${code}`), { stderr: err, quota: !!quota, ...(quota ? {} : { userMessage: INTERNAL }) });
 }
 
 const execFileAsync = promisify(execFile);
@@ -23,8 +27,8 @@ export async function kubectl(args, { input, namespace = instance.namespace, tim
       const { stdout } = await execFileAsync('kubectl', full, { timeout, maxBuffer: 64 * 1024 * 1024 });
       return stdout;
     } catch (err) {
-      if (typeof err.stderr === 'string' && quotaMessage(err.stderr)) throw failure(err.stderr, err.code);
-      throw err;
+      if (typeof err.stderr === 'string' && quotaShortage(err.stderr)) throw failure(err.stderr, err.code);
+      throw Object.assign(err, { userMessage: INTERNAL });
     }
   }
   return new Promise((resolve, reject) => {

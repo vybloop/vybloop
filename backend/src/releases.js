@@ -142,8 +142,10 @@ async function run(id, rec) {
     buf.add(`[loop] Release ${rec.n} is live`);
     pruneDirs(id, rec.n);
   } catch (err) {
-    saveRelease(id, { n: rec.n, status: 'failed', error: err.message });
-    buf.add(`[loop] Release ${rec.n} failed: ${err.message}`);
+    const why = err.userMessage ?? err.message;
+    if (err.userMessage) console.error(`[release] ${id} release ${rec.n} failed:`, err.message);
+    saveRelease(id, { n: rec.n, status: 'failed', error: why });
+    buf.add(`[loop] Release ${rec.n} failed: ${why}`);
   } finally {
     buf.endBuild();
   }

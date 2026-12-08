@@ -1,4 +1,5 @@
-// Build output, kept per build: each deploy's and each dev Run/Restart's,
+// Build output, kept per build: each deploy's, each dev Run/Restart's, and each
+// build of the project's tools (its sandbox image, .loop/; kind `tools`),
 // so the Logs page can show a build next to what the app printed and the
 // Release page can show any deploy's. Container output isn't kept here (a
 // log history service does that, if there is one: log-history.js).
@@ -11,10 +12,10 @@ import { join } from 'path';
 
 // Overridable for tests, like LOOP_SHARED_FILES_ROOT.
 const dirOf = id => (process.env.LOOP_BUILD_LOGS_ROOT ? join(process.env.LOOP_BUILD_LOGS_ROOT, id) : `/data/${id}/build-logs`);
-const KEEP = { dev: 20, release: 50 };
+const KEEP = { dev: 20, release: 50, tools: 10 };
 const MAX_BYTES = 1024 * 1024; // per build
 const FLUSH_MS = 250;
-const NAME = /^(dev|release)-(\d+)(?:-(\d+))?\.log$/;
+const NAME = /^(dev|release|tools)-(\d+)(?:-(\d+))?\.log$/;
 
 const open = new Set();
 
@@ -93,13 +94,15 @@ export function latestBuildLog(id, kind) {
   return { n: f.n, running: [...open].some(l => l.path === path), lines: read(id, f.name) };
 }
 
-// Build lines in [start, end) (ms), newest first, in the log history's shape
+export const hasToolsLog = id => files(id, 'tools').length > 0;
+
+// The apps' build lines in [start, end) (ms), newest first, in the log history's shape
 // (service '': no container printed them).
 export function searchBuildLogs(id, { kind = '', q = '', start, end }) {
   const want = q.toLowerCase();
   const out = [];
   for (const f of files(id, kind)) {
-    if (f.at >= end) continue;
+    if (f.at >= end || f.kind === 'tools') continue;
     let mtime;
     try { mtime = statSync(join(dirOf(id), f.name)).mtimeMs; } catch { continue; }
     if (mtime + 1000 < start) continue;
