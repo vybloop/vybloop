@@ -4,7 +4,8 @@ import { offered } from './agents.js';
 
 // The first thing a new user sees: which coding agent to use. loop-app shows
 // it instead of the home and new-project screens while the config's
-// `agentChosen` is false. Sends `agent-chosen`.
+// `agentChosen` is false. The default agent (Claude Code, where it's offered)
+// is already picked, so Continue is enough. Sends `agent-chosen`.
 class LoopWelcomeScreen extends LitElement {
   static properties = {
     config: { attribute: false },
@@ -50,6 +51,10 @@ class LoopWelcomeScreen extends LitElement {
     this._picked = null;
     this._saving = false;
     this._error = '';
+  }
+
+  willUpdate() {
+    this._picked ??= offered(this.config)[0]?.id ?? null;
   }
 
   async _submit(e) {
