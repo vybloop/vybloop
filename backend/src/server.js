@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { dirname, join, extname } from 'path';
 import { existsSync } from 'fs';
 import { TerminalSession, DirectSession } from './terminal-session.js';
-import { sessionSpec, installCodexConfig, setSandboxApi } from './agent-cli.js';
+import { sessionSpec, installAgentConfigs, setSandboxApi } from './agent-cli.js';
 import { agentsReady, ensureAgents, updateAgents } from './agent-toolchain.js';
 import { runtime } from './runtime/index.js';
 import { stackPlan } from './runtime/k8s/stack-plan.js';
@@ -174,8 +174,8 @@ const memoryNotices = createMemoryNotices({ broadcast: broadcastEvent });
 app.use(API_PREFIX, sandboxApiRouter({
   key: sandboxKey,
   onRequest: projectId => noteActivity(projectId),
-  onEvent: (projectId, event, { session }) => {
-    if (session) setAgentSession(projectId, session);
+  onEvent: (projectId, event, { session, cli }) => {
+    if (session) setAgentSession(projectId, session, cli);
     if (event === 'agent-done') broadcastAgentDone(projectId);
     if (event === 'agent-start') setAgentBusy(projectId, true);
   },
@@ -193,7 +193,7 @@ app.use(API_PREFIX, sandboxApiRouter({
   onWorkspaceChanged: (projectId, { git }) => notifyWorkspaceChanged(projectId, { git }),
   onMemoryKill: (projectId, kill) => {
     console.log(`[memory] ${projectId}/${kill.session}: stopped ${JSON.stringify(kill.name)} (${Math.round(kill.bytes / 2 ** 20)} MiB) near the sandbox's limit`);
-    memoryNotices.program(projectId, { ...kill, agentTold: kill.session === 'agent' && getAgentCli(projectId) === 'claude' });
+    memoryNotices.program(projectId, { ...kill, agentTold: kill.session === 'agent' });
   },
   // The apps' logs and metrics, for the agent (agent-access.js; set up
   // further down, with the sources).
@@ -1196,7 +1196,7 @@ function tmuxName(projectId, type) {
 }
 
 async function getOrCreateSession(projectId, type, repoPath) {
-  await agentsReady();
+  await agentsReady(type === 'agent' ? getAgentCli(projectId) : null);
   const key = sessionKey(projectId, type);
   const existing = sessions.get(key);
   if (existing?.alive) return existing;
@@ -1442,9 +1442,9 @@ try {
 }
 
 try {
-  installCodexConfig(runtime.capabilities());
+  installAgentConfigs(runtime.capabilities());
 } catch (err) {
-  console.error('[agent-cli] failed to install codex config:', err.message);
+  console.error('[agent-cli] failed to install the agent configs:', err.message);
 }
 
 startCredentialBroker();

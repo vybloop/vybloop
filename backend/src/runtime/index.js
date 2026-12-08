@@ -40,7 +40,7 @@
 //   removeVolume(name) — throws with .status 400/409 for a refusal
 //   pruneStorage({ repoPaths, isLiveProject })
 // Agent CLIs
-//   agentVersions() -> { id, claude, codex, node } | null; installAgents() -> versions
+//   agentVersions() -> { id, claude, codex, copilot, antigravity, node } | null; installAgents() -> versions
 import k8s from './k8s/index.js';
 
 export const runtime = k8s;

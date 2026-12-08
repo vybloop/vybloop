@@ -15,12 +15,14 @@ RUN apt-get update && apt-get install -y curl ca-certificates git tzdata nano zi
     apt-get install -y nodejs && \
     rm -rf /var/lib/apt/lists/*
 
-# Claude Code and Codex are not installed in the image. They live on the
+# The agent CLIs are not installed in the image. They live on the
 # `loop-agents` volume, mounted read-only at /opt/loop by every sandbox and
 # populated by install-agents.sh (backend/src/agent-toolchain.js), so updating
 # them never invalidates this image's layers or anything built on top of it.
 RUN ln -s /opt/loop/bin/claude /usr/local/bin/claude && \
-    ln -s /opt/loop/bin/codex /usr/local/bin/codex
+    ln -s /opt/loop/bin/codex /usr/local/bin/codex && \
+    ln -s /opt/loop/bin/copilot /usr/local/bin/copilot && \
+    ln -s /opt/loop/bin/agy /usr/local/bin/agy
 
 WORKDIR /project
 CMD ["claude"]

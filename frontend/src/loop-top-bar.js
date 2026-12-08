@@ -1,4 +1,5 @@
 import { LitElement, html, css } from 'lit';
+import { AGENTS, agentId, versionList } from './agents.js';
 import { iconMenu } from './icons.js';
 import './loop-volumes-dialog.js';
 import './loop-sandbox-dialog.js';
@@ -14,6 +15,7 @@ import './loop-settings-dialog.js';
 // holds dev's and the release's controls.
 class LoopTopBar extends LitElement {
   static properties = {
+    noMenu: { type: Boolean }, // without the ☰ menu
     // The project (or workstream) the page is showing, when there is one.
     project: { attribute: false },
     _configOpen: { state: true },
@@ -183,34 +185,9 @@ class LoopTopBar extends LitElement {
       border-top: 1px solid var(--line-soft);
       margin: 12px 0;
     }
-    .segmented {
-      display: flex;
-      border: 1px solid var(--line-soft);
-      border-radius: var(--radius-sm);
-      overflow: hidden;
-    }
-    .seg-btn {
-      flex: 1;
-      padding: 5px 10px;
-      font-size: 12px;
-      font-family: var(--font-sans);
-      border: none;
-      background: transparent;
-      color: var(--fg-2);
-      cursor: pointer;
-      transition: background 0.1s, color 0.1s;
-    }
-    .seg-btn + .seg-btn {
-      border-left: 1px solid var(--line-soft);
-    }
-    .seg-btn.active {
-      background: var(--accent);
-      color: var(--accent-fg);
-    }
-    .seg-btn:not(.active):hover {
-      background: var(--bg-3);
-      color: var(--fg-0);
-    }
+    .agent { display: flex; justify-content: space-between; padding: 6px 10px; }
+    .agent[aria-checked="true"] { color: var(--accent); font-weight: 600; }
+    .agent[aria-checked="true"]::after { content: '✓'; }
     .account-head {
       padding: 6px 10px 10px;
       min-width: 0;
@@ -302,7 +279,7 @@ class LoopTopBar extends LitElement {
 
   // The CLI new projects start on.
   get _agentCli() {
-    return this._config.agentCli === 'codex' ? 'codex' : 'claude';
+    return agentId(this._config.agentCli);
   }
 
   _setAgentCli(cli) {
@@ -341,7 +318,7 @@ class LoopTopBar extends LitElement {
       this._menuOpen = false;
       const v = body.versions;
       if (v) {
-        alert(`Agent CLIs updated — Claude Code ${v.claude ?? '?'}, Codex ${v.codex ?? '?'}`);
+        alert(`Agent CLIs updated: ${versionList(v)}`);
       }
     } catch (err) {
       alert(`${action === 'update-agents' ? 'Agent CLI update' : 'Sandbox restart'} failed: ${err.message}`);
@@ -413,21 +390,19 @@ class LoopTopBar extends LitElement {
         </div>
         <div class="right">
           <slot name="actions"></slot>
-          ${this.project ? '' : html`<div class="menu-wrap">
+          ${this.project || this.noMenu ? '' : html`<div class="menu-wrap">
             <button class="icon-btn" title="Menu" @click=${this._toggleMenu}>${iconMenu}</button>
             ${this._menuOpen ? html`
               <div class="config-popup menu-popup">
                 <div class="menu-section">
                   <div class="menu-label">Agent CLI</div>
-                  <div class="segmented">
-                    <button
-                      class="seg-btn ${this._agentCli === 'claude' ? 'active' : ''}"
-                      @click=${() => this._setAgentCli('claude')}
-                    >Claude Code</button>
-                    <button
-                      class="seg-btn ${this._agentCli === 'codex' ? 'active' : ''}"
-                      @click=${() => this._setAgentCli('codex')}
-                    >Codex</button>
+                  <div role="radiogroup" aria-label="Agent CLI">
+                    ${AGENTS.map(a => html`
+                      <button
+                        class="menu-item agent" role="radio" aria-checked=${a.id === this._agentCli ? 'true' : 'false'}
+                        @click=${() => this._setAgentCli(a.id)}
+                      >${a.label}</button>
+                    `)}
                   </div>
                   <div class="config-hint">The CLI new projects start on.</div>
                 </div>

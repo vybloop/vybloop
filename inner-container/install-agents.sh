@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs Node and the agent CLIs (Claude Code, Codex) into the `loop-agents`
+# Installs Node and the agent CLIs (Claude Code, Codex, GitHub Copilot CLI,
+# Google Antigravity CLI) into the `loop-agents`
 # volume, mounted here read-write at /opt/loop. Run by the backend
 # (agent-toolchain.js) inside a throwaway `claude-inner` container, so the
 # binaries match the sandbox's arch and libc.
@@ -12,6 +13,7 @@
 # Layout:
 #   versions/<id>/node/   Node.js distribution used only by the CLIs
 #   versions/<id>/npm/    npm --prefix: lib/node_modules + npm's bin links
+#   versions/<id>/agy/    Antigravity's binary, which isn't on npm
 #   versions/<id>/bin/    wrappers that run each CLI on the bundled Node
 #   versions/<id>/versions.json
 #   current -> versions/<id>     swapped atomically once an install succeeds
@@ -55,12 +57,12 @@ rm "$V/node.tar.gz" "$V/SHASUMS256.txt"
 # would leave `claude` as a non-working stub.
 PATH="$V/node/bin:$PATH" npm install -g --prefix "$V/npm" --no-fund --no-audit \
   --allow-scripts=@anthropic-ai/claude-code \
-  @anthropic-ai/claude-code@latest @openai/codex@latest
+  @anthropic-ai/claude-code@latest @openai/codex@latest @github/copilot@latest
 
 # npm's bin links run `#!/usr/bin/env node`, which would pick up whatever node
 # is first on the sandbox's PATH. The wrappers pin the bundled one instead — or
 # exec the target directly if a CLI ships a native binary rather than a script.
-for cli in claude codex; do
+for cli in claude codex copilot; do
   target=$(readlink -f "$V/npm/bin/$cli")
   if [ "$(head -c 2 "$target")" = '#!' ] && head -n 1 "$target" | grep -q node; then
     run="\"$V/node/bin/node\" \"$target\""
@@ -71,13 +73,42 @@ for cli in claude codex; do
   chmod +x "$V/bin/$cli"
 done
 
+# Antigravity, as its own installer (https://antigravity.google/cli/install.sh)
+# gets it, without the changes that makes to the home directory. The others
+# don't depend on this download: if it fails, its version is null.
+AGY_MANIFESTS=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
+install_agy() {
+  case "$ARCH" in x64) agy_arch=amd64 ;; *) agy_arch=$ARCH ;; esac
+  mkdir -p "$V/agy" &&
+  curl -fsSL --retry 3 "$AGY_MANIFESTS/linux_$agy_arch.json" -o "$V/agy/manifest.json" &&
+  agy_field() { "$V/node/bin/node" -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]] || ""' "$V/agy/manifest.json" "$1"; } &&
+  agy_url=$(agy_field url) && agy_sum=$(agy_field sha512) &&
+  [ -n "$agy_url" ] && [ -n "$agy_sum" ] &&
+  curl -fsSL --retry 3 "$agy_url" -o "$V/agy/download" &&
+  echo "$agy_sum  $V/agy/download" | sha512sum -c - >/dev/null &&
+  case "$agy_url" in
+    *.tar.gz*) tar -xzf "$V/agy/download" -C "$V/agy" antigravity && mv "$V/agy/antigravity" "$V/agy/agy" && rm "$V/agy/download" ;;
+    *) mv "$V/agy/download" "$V/agy/agy" ;;
+  esac &&
+  chmod +x "$V/agy/agy" &&
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$V/agy/agy" > "$V/bin/agy" &&
+  chmod +x "$V/bin/agy"
+}
+
 # Running each CLI proves it works (e.g. that Codex's optional platform package
 # with its prebuilt binary got installed) before anything is pointed at it.
-version() { "$V/bin/$1" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -n 1; }
+version() { AGY_CLI_DISABLE_AUTO_UPDATE=true COPILOT_AUTO_UPDATE=false "$V/bin/$1" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -n 1 | sed 's/\.$//'; }
 CLAUDE_VERSION=$(version claude)
 CODEX_VERSION=$(version codex)
-"$V/node/bin/node" -e 'console.log(JSON.stringify({ id: process.argv[1], claude: process.argv[2], codex: process.argv[3], node: process.version }))' \
-  "$ID" "$CLAUDE_VERSION" "$CODEX_VERSION" > "$V/versions.json"
+COPILOT_VERSION=$(version copilot)
+AGY_VERSION=
+if install_agy; then AGY_VERSION=$(version agy) || AGY_VERSION=; fi
+if [ -z "$AGY_VERSION" ]; then
+  echo "Antigravity could not be installed; the other agents are" >&2
+  rm -rf "$V/agy" "$V/bin/agy"
+fi
+"$V/node/bin/node" -e 'console.log(JSON.stringify({ id: process.argv[1], claude: process.argv[2], codex: process.argv[3], copilot: process.argv[4], antigravity: process.argv[5] || null, node: process.version }))' \
+  "$ID" "$CLAUDE_VERSION" "$CODEX_VERSION" "$COPILOT_VERSION" "$AGY_VERSION" > "$V/versions.json"
 
 trap - EXIT
 ln -sfn "versions/$ID" "$ROOT/current.tmp"

@@ -10,5 +10,6 @@ process.env.LOOP_BUILD_LOGS_ROOT = join(dir, 'build-logs');
 process.env.LOOP_SHARED_FILES_ROOT = join(dir, 'shared-files');
 writeFileSync(process.env.LOOP_DB_PATH, JSON.stringify({
   config: { timezone: 'Europe/Berlin', agentCli: 'claude' },
-  projects: [{ id: 'demo', name: 'demo' }, { id: 'cx', name: 'cx', agentCli: 'codex' }],
+  projects: [{ id: 'demo', name: 'demo' }, { id: 'cx', name: 'cx', agentCli: 'codex' },
+    { id: 'cp', name: 'cp', agentCli: 'copilot' }, { id: 'ag', name: 'ag', agentCli: 'antigravity' }],
 }));

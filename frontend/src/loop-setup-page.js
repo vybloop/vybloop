@@ -1,6 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import './loop-sandbox-dialog.js';
 import './loop-volumes-dialog.js';
+import { AGENTS, agentId, versionList } from './agents.js';
 import { tabBar, viewStyles } from './project-views.js';
 
 // The Setup page: the agent CLI of this project or workstream, updating the
@@ -81,7 +82,7 @@ class LoopSetupPage extends LitElement {
   _update() {
     return this._do('update', async () => {
       const { versions: v } = await this._fetch('/api/sandbox/update-agents', { method: 'POST' });
-      return v ? `Updated: Claude Code ${v.claude ?? '?'}, Codex ${v.codex ?? '?'}.` : 'Updated.';
+      return v ? `Updated: ${versionList(v)}.` : 'Updated.';
     });
   }
 
@@ -118,18 +119,18 @@ class LoopSetupPage extends LitElement {
   }
 
   _renderAgent() {
-    const cli = (this._cli ?? this.project.agentCli) === 'codex' ? 'codex' : 'claude';
+    const cli = agentId(this._cli ?? this.project.agentCli);
     const here = this.project.parentId ? 'workstream' : 'project';
     return html`<div class="agent">
       <fieldset>
         <legend>Agent for this ${here}</legend>
-        ${[['claude', 'Claude Code'], ['codex', 'Codex']].map(([id, label]) => html`
+        ${AGENTS.map(({ id, label }) => html`
           <label><input type="radio" name="cli" .checked=${cli === id} ?disabled=${!!this._busy} @change=${() => this._setCli(id)}> ${label}</label>`)}
         <span class="muted">Switching restarts this ${here}'s agent. Others keep theirs.</span>
         ${this._renderNote('cli')}
       </fieldset>
       <div class="item">
-        <div><h2>Update the agents</h2><span class="muted">Gets the latest Claude Code and Codex for every project.</span>${this._renderNote('update')}</div>
+        <div><h2>Update the agents</h2><span class="muted">Gets the latest version of every agent, for all projects. Restarts running agents.</span>${this._renderNote('update')}</div>
         <button class="btn" ?disabled=${!!this._busy} @click=${this._update}>${this._busy === 'update' ? 'Updating…' : 'Update'}</button>
       </div>
       <div class="item">

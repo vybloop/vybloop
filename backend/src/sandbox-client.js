@@ -39,6 +39,7 @@ const fs = require('fs');
 const base = (process.env.LOOP_API_URL || '').replace(/\\/+$/, '');
 const token = process.env.LOOP_SANDBOX_TOKEN || '';
 const [cmd, ...args] = process.argv.slice(2);
+const agent = process.env.LOOP_AGENT_CLI || ''; // which one runs here
 
 async function call(path, { body, headers = {}, query, timeout = 15000 } = {}) {
   if (!base || !token) throw new Error('LOOP_API_URL / LOOP_SANDBOX_TOKEN not set');
@@ -219,18 +220,23 @@ async function metrics(list) {
 async function main() {
   switch (cmd) {
     case 'event': {
-      // Claude Code hands hooks a JSON object on stdin; its session_id lets
-      // Loop resume the conversation if it stops this sandbox.
+      // The agents hand hooks a JSON object on stdin; the conversation's id in
+      // it lets Loop resume it if it stops this sandbox.
       const input = await readStdin(1000);
-      let session;
-      try { session = JSON.parse(input).session_id; } catch {}
-      await call('/events', json({ event: args[0], ...(typeof session === 'string' ? { session } : {}) }));
+      let hook = {};
+      try { hook = JSON.parse(input) || {}; } catch {}
+      // Antigravity reads an answer: let it stop. Its subagents may run these
+      // hooks too, so only take an id when a conversation ends: the last one
+      // to is the user's.
+      if (agent === 'antigravity') console.log(args[0] === 'agent-done' ? '{"decision":"stop"}' : '{}');
+      const session = agent === 'antigravity' ? (args[0] === 'agent-done' ? hook.conversationId : undefined) : hook.session_id;
+      await call('/events', json({ event: args[0], ...(typeof session === 'string' ? { session, ...(agent ? { cli: agent } : {}) } : {}) }));
       return;
     }
     case 'workspace-changed':
       await call('/workspace-changed', json({ git: args[0] === 'git' }));
       return;
-    // A PostToolUse / PostToolUseFailure hook: hand the agent the guard's
+    // A hook after a tool call (Antigravity: before a model call): hand the agent the guard's
     // note, once (the rename decides between hooks running at the same time).
     case 'memory-note': {
       const input = await readStdin(1000);
@@ -240,7 +246,10 @@ async function main() {
       try { fs.renameSync(file, mine); text = fs.readFileSync(mine, 'utf8').trim(); fs.unlinkSync(mine); } catch { return; }
       let event = 'PostToolUse';
       try { event = JSON.parse(input).hook_event_name || event; } catch {}
-      if (text) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }));
+      if (text) console.log(JSON.stringify(
+        agent === 'copilot' ? { additionalContext: text }
+          : agent === 'antigravity' ? { injectSteps: [{ systemMessage: { systemMessage: text } }] }
+          : { hookSpecificOutput: { hookEventName: event, additionalContext: text } }));
       return;
     }
     case 'memory-kill':

@@ -24,9 +24,12 @@ const DB_PATH = process.env.LOOP_DB_PATH || join(__dirname, '../../data/projects
 const DEFAULT_TIMEZONE = 'America/Los_Angeles';
 // The agent CLIs the sandbox can run. `config.agentCli` is the default; a
 // project row may carry its own `agentCli` that overrides it (see getAgentCli).
-export const AGENT_CLIS = ['claude', 'codex'];
+export const AGENT_CLIS = ['claude', 'codex', 'copilot', 'antigravity'];
 
-const DEFAULT_CONFIG = { terminalMode: 'direct', agentCli: 'claude', gitName: '', gitEmail: '', githubPat: '', portRange: '22000-23000', nextPort: 22000, timezone: DEFAULT_TIMEZONE };
+// `agentChosen`: whether the user has picked an agent; until then the UI asks
+// (loop-welcome-screen.js). An instance from before it was recorded counts as
+// asked once it has projects.
+const DEFAULT_CONFIG = { terminalMode: 'direct', agentCli: 'claude', agentChosen: false, gitName: '', gitEmail: '', githubPat: '', portRange: '22000-23000', nextPort: 22000, timezone: DEFAULT_TIMEZONE };
 const DEFAULT_DB = { projects: [], folders: [], config: { ...DEFAULT_CONFIG } };
 
 function load() {
@@ -37,7 +40,7 @@ function load() {
     return {
       projects: parsed.projects ?? [],
       folders: parsed.folders ?? [],
-      config: { ...DEFAULT_CONFIG, ...(parsed.config ?? {}) },
+      config: { ...DEFAULT_CONFIG, agentChosen: !!parsed.projects?.length, ...(parsed.config ?? {}) },
     };
   } catch {
     return { ...DEFAULT_DB };
@@ -1079,6 +1082,7 @@ export function setProjectAgentCli(id, cli) {
   if (!project) return null;
   project.agentCli = cli;
   config.agentCli = cli;
+  config.agentChosen = true;
   persist();
   return cli;
 }
@@ -1086,10 +1090,13 @@ export function setProjectAgentCli(id, cli) {
 // The agent's current conversation id (from its hooks), kept so a sandbox
 // stopped while idle can resume it. markAgentResume() flags that the next
 // agent start should; takeAgentResume() returns the id once and clears the flag.
-export function setAgentSession(id, session) {
+// `cli`: whose conversation it is, as the sandbox reports it (the project may
+// have been switched since); only that CLI can resume it.
+export function setAgentSession(id, session, cli = 'claude') {
   const project = projects.find(p => p.id === id);
-  if (!project || project.agentSession === session) return;
+  if (!project || (project.agentSession === session && (project.agentSessionCli ?? 'claude') === cli)) return;
   project.agentSession = session;
+  project.agentSessionCli = cli;
   persist();
 }
 
@@ -1109,7 +1116,7 @@ export function takeAgentResume(id) {
   if (!project?.agentResume) return null;
   delete project.agentResume;
   persist();
-  return getAgentCli(id) === 'claude' ? project.agentSession || null : null;
+  return getAgentCli(id) === (project.agentSessionCli ?? 'claude') ? project.agentSession || null : null;
 }
 
 // What the project's agent may read without asking (agent-access.js):
@@ -1157,6 +1164,9 @@ export function updateConfig(updates) {
   for (const key of allowed) {
     if (updates[key] !== undefined) config[key] = updates[key];
   }
+  // Picking one answers the question; `agentChosen: false` asks it again.
+  if (updates.agentCli !== undefined) config.agentChosen = true;
+  if (typeof updates.agentChosen === 'boolean') config.agentChosen = updates.agentChosen;
   if (!AGENT_CLIS.includes(config.agentCli)) config.agentCli = 'claude';
   // When the range changes, restart the port cursor at the new range's start
   // and drop the dynamic workstream ports so they are re-taken from the new

@@ -23,7 +23,8 @@ Single JSON file backing the project list. Edited directly by `backend/src/data.
 {
   "config": {
     "terminalMode": "direct",               // "direct" | "tmux"
-    "agentCli": "claude",                   // "claude" | "codex" — default CLI for projects with no override
+    "agentCli": "claude",                   // "claude" | "codex" | "copilot" | "antigravity" — default CLI for projects with no override
+    "agentChosen": true,                    // false: the UI asks for an agent first (see "Agent CLI")
     "portRange": "22000-23000",             // host ports Loop hands out
     "nextPort": 22015,                      // cursor for per-project allocation
     "timezone": "America/Los_Angeles"       // IANA zone; passed to sandboxes as TZ
@@ -177,38 +178,49 @@ The project detail page embeds xterm.js terminals. Each terminal connects over W
 
 **What runs in the terminal**: the PTY runs the session script (see "k8s runtime" above), which attaches to the session's sandbox pod. The `agent` pod runs an agent CLI on the project's sandbox image. Which CLI is the project's own `agentCli`, else `config.agentCli` (see "Agent CLI" below); with the default `"claude"` it runs `claude --dangerously-skip-permissions --append-system-prompt …` in `/project` (the repo), with `/claudeconfig` and the agent CLIs (`/opt/loop`, read-only) mounted, and `CLAUDE_CONFIG_DIR=/claudeconfig`, `GIT_CONFIG_GLOBAL=/claudeconfig/gitconfig`, `IS_SANDBOX=1`, `COLORTERM=truecolor`, `TZ=<config.timezone>`, `LOOP_PROJECT_ID=<projectId>` and the API keys from the `loop-agent-env` Secret. The pod shares its process namespace, so the pause process is PID 1 and reaps orphans such as headless-Chrome helpers (the agent CLIs never reap them).
 
-**Agent CLIs live on shared storage, not in the image** — `backend/src/agent-toolchain.js` + `inner-container/install-agents.sh`. The `claude-inner` image is just Ubuntu + git/nano/zip/tzdata + Node (for projects and Loop's helper scripts) and symlinks `/usr/local/bin/{claude,codex}` → `/opt/loop/bin/`. Every agent and shell pod mounts `<state>/agents` read-only at `/opt/loop`. Keeping the CLIs out of the image means updating them never invalidates image layers, so per-project tool layers stacked on the base image stay cached.
+**Agent CLIs live on shared storage, not in the image** — `backend/src/agent-toolchain.js` + `inner-container/install-agents.sh`. The `claude-inner` image is just Ubuntu + git/nano/zip/tzdata + Node (for projects and Loop's helper scripts) and symlinks `/usr/local/bin/{claude,codex,copilot,agy}` → `/opt/loop/bin/`. Every agent and shell pod mounts `<state>/agents` read-only at `/opt/loop`. Keeping the CLIs out of the image means updating them never invalidates image layers, so per-project tool layers stacked on the base image stay cached.
 
-- `install-agents.sh` runs in a one-off `loop-install-agents` pod with the directory mounted read-write (`runtime/k8s/agents.js`). It downloads Node (`NODE_MAJOR`, sha256-checked) into `versions/<id>/node`, `npm install -g --prefix versions/<id>/npm` both CLIs at `@latest`, writes wrappers in `versions/<id>/bin` that run each CLI on that bundled Node (or exec it directly when it ships a native binary — Claude Code does), runs `--version` on each, writes `versions.json`, then atomically swaps `current -> versions/<id>` and deletes all but the two newest installs. A failed install removes its directory and leaves `current` alone.
+- `install-agents.sh` runs in a one-off `loop-install-agents` pod with the directory mounted read-write (`runtime/k8s/agents.js`). It downloads Node (`NODE_MAJOR`, sha256-checked) into `versions/<id>/node`, `npm install -g --prefix versions/<id>/npm` Claude Code, Codex and Copilot at `@latest`, downloads Antigravity's binary (`versions/<id>/agy`; not on npm, so from the manifest its own installer uses, sha512-checked), writes wrappers in `versions/<id>/bin` that run each CLI on that bundled Node (or exec it directly when it ships a native binary — Claude Code does), runs `--version` on each, writes `versions.json`, then atomically swaps `current -> versions/<id>` and deletes all but the two newest installs. A failed install removes its directory and leaves `current` alone; Antigravity's download alone failing doesn't fail it (its version is `null`, and its terminal says to update).
 - Bundled Node: npm's bin links use `#!/usr/bin/env node`, so a project installing a different Node in its sandbox could otherwise break the agent. Keep `NODE_MAJOR` at or above every CLI's `engines.node` — npm silently installs the newest release whose engines the running Node satisfies rather than failing (this once pinned the sandbox at Claude Code 2.1.197; 2.1.198+ needs Node ≥22).
 - `--allow-scripts=@anthropic-ai/claude-code` is load-bearing: Claude Code's postinstall replaces a placeholder `bin/claude.exe` with the platform's native binary, and newer npm skips unlisted install scripts.
-- Claude Code runs with `DISABLE_AUTOUPDATER=1`; the mount is read-only and shared by every sandbox.
+- The CLIs' own updaters are off (`DISABLE_AUTOUPDATER`, `COPILOT_AUTO_UPDATE`, `AGY_CLI_DISABLE_AUTO_UPDATE`); the mount is read-only and shared by every sandbox.
 - **Update agent CLIs** in the top-bar menu (`POST /api/sandbox/update-agents`) installs *first* and tears down sessions *after*: the frontend reconnects a terminal WebSocket the moment its session dies, so tearing down first would respawn sessions on the old install. `DirectSession.destroy()` signals SIGTERM (then SIGKILL); `destroySessions()` then deletes the pods.
-- On startup `ensureAgents()` installs the CLIs in the background if there are none; `getOrCreateSession` awaits it (`agentsReady()`) so an early session doesn't find `/opt/loop` empty.
+- On startup `ensureAgents()` installs the CLIs in the background if there are none, or if the install predates one of them; `getOrCreateSession` awaits it (`agentsReady(cli)`) when the current install doesn't have the session's CLI.
 - `install.sh` rebuilds `claude-inner` only when `inner-container/` changes (its tag is a hash of the directory).
 
 ### Agent CLI — `backend/src/agent-cli.js`
 
-The agent terminal runs either **Claude Code** or **Codex**, switched from the top-bar menu (next to Restart sandbox / Update agent CLIs). Both live on the shared agent-CLI directory every sandbox mounts, so switching costs nothing but a session restart.
+The agent terminal runs **Claude Code**, **Codex**, **GitHub Copilot CLI** or **Google Antigravity CLI** (`AGENT_CLIS` in `data.js`; their names in the UI: `frontend/src/agents.js`). All live on the shared agent-CLI directory every sandbox mounts, so switching costs nothing but a session restart.
+
+**A new user is asked first**: while `config.agentChosen` is false, `loop-app.js` shows `loop-welcome-screen.js` instead of the home and new-project screens. Any pick sets it. An instance that has projects but no `agentChosen` counts as asked. **Settings › Agents › First-time setup › Show it again** (`PATCH /api/config { agentChosen: false }`) asks again and deletes nothing.
 
 **The choice is per project row**, which means per workstream — two workstreams of the same project can run different CLIs at once. `getAgentCli(id)` in `data.js` returns the row's own `agentCli` if it has one, else `config.agentCli`; a row only gets one when the user picks a CLI while that project is open. `sessionSpec()` resolves it at session start, so the CLI is baked into that container's argv for its lifetime.
 
 - `POST /api/projects/:id/agent-cli { agentCli }` — the top-bar switch on a project page. Stamps `agentCli` on the row, makes it `config.agentCli` (the default for rows that never chose), and calls `destroyProjectSessions(id, 'agent')` so **only that** agent terminal restarts; every other sandbox keeps running the CLI it started with. The terminal reconnects on its own.
 - `PATCH /api/config { agentCli }` — the same switch with no project in view (home / new-project screens). Changes the default only and restarts nothing, so a switch made elsewhere never yanks the CLI out from under a working agent.
 
-Shell sessions are left alone either way; they run bash on both.
+Shell sessions are left alone either way; they run bash whatever the agent.
 
 `agent-cli.js` owns everything that differs between them:
 
-| | Claude Code | Codex |
-|---|---|---|
-| command | `claude --dangerously-skip-permissions` | `codex --dangerously-bypass-approvals-and-sandbox` (the container *is* the sandbox) |
-| config dir | `CLAUDE_CONFIG_DIR=/claudeconfig` | `CODEX_HOME=/claudeconfig/codex` |
-| credentials | `ANTHROPIC_API_KEY`, or `/claudeconfig` login | `OPENAI_API_KEY`, or a `codex login` persisted in `CODEX_HOME` |
-| sandbox instructions | `--append-system-prompt` | `$CODEX_HOME/AGENTS.md` (Codex has no such flag) |
-| turn-done notification | `hooks.Stop` in `settings.json` | `notify = [...]` in `$CODEX_HOME/config.toml` |
+| | Claude Code | Codex | Copilot | Antigravity |
+|---|---|---|---|---|
+| command | `claude --dangerously-skip-permissions` | `codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust` | `copilot --allow-all`, with `COPILOT_ALLOW_ALL=true` (the flag approves tools, the variable trusts `/project`) | `agy --dangerously-skip-permissions`; `/project` in its `trustedWorkspaces` |
+| config dir (logins persist there) | `CLAUDE_CONFIG_DIR=/claudeconfig` | `CODEX_HOME=/claudeconfig/codex` | `COPILOT_HOME=/claudeconfig/copilot` | always `~/.gemini`: linked to `/claudeconfig/gemini` |
+| key instead of a login | `ANTHROPIC_API_KEY` | `OPENAI_API_KEY` | `COPILOT_GITHUB_TOKEN` | `GEMINI_API_KEY` (needs `modelProvider: "gemini"`, set or removed at each start) |
+| sandbox instructions | `--append-system-prompt` | `AGENTS.md` | `instructions/loop.instructions.md` | `config/rules/loop.md` (24 KB at most) |
+| project's `CLAUDE.md` | read | told to read it | read | told to read it |
+| hooks | `settings.json` | `hooks.json` | `hooks/loop.json` | `config/hooks.json`, groups `loop-turns` and `loop-memory` |
+| agent-start | `UserPromptSubmit` | `UserPromptSubmit` | `UserPromptSubmit` | `PreInvocation` (every model call; it has no prompt hook) |
+| agent-done | `Stop` | `Stop` | `Stop` | `Stop` |
+| memory note | `PostToolUse`, `PostToolUseFailure` | `PostToolUse` | `PostToolUse` | `PreInvocation` |
+| resume | `--resume <id>` | `codex resume <id>` | `--resume=<id>` | `--conversation <id>` |
 
-`AGENT_INSTRUCTIONS` is the single source for the sandbox rules (no nested containers, `${HOST_PORT}`, the share script); `installCodexConfig()` writes the Codex-side files at backend startup — like the share tool, so editing them needs only a backend restart, not a sandbox rebuild. Both notification paths run the same `/claudeconfig/loop-notify-done.sh`, so `agent-done` reaches the UI identically. Codex does not read `CLAUDE.md`, which is what the project templates write, so its `AGENTS.md` tells it to fall back to `CLAUDE.md`. `config.toml` is rewritten by replacing just the `notify` line, keeping any hand-added settings — and keeping the key ahead of any `[table]` header, since a bare TOML key after one belongs to that table.
+`AGENT_INSTRUCTIONS` is the single source for the sandbox rules (no nested containers, `${HOST_PORT}`, the share script). Claude Code gets them on its command line; `installAgentConfigs()` writes them as files for the others at backend startup, so editing them needs only a backend restart, not a sandbox rebuild. Files the user may have too are merged into or left alone; the instructions have files of their own (except Codex's `AGENTS.md`).
+
+All but Claude Code start through `/claudeconfig/loop-start-agent.sh` (`START_AGENT_SCRIPT`): it prepares Antigravity's directory and settings, and passes on what only this start should know (`LOOP_START_NOTE`: the previous sandbox ran out of memory) as a memory note, since their instruction files are shared by every sandbox. `LOOP_AGENT_CLI` tells the hook scripts whose input they get and whose format to answer in (`sandbox-client.js`).
+
+**Adding a CLI**: `AGENT_CLIS`, `agents.js`, `AGENT_SPECS` and `writeAgentConfigs()` here, `writeHookConfigs()` in `agent-hooks.js`, `install-agents.sh`, the links in `inner-container/Dockerfile`, and its key in `install.sh`.
 
 The `shell` session type runs `bash` in the same container. It also mounts `/claudeconfig` and sets `GIT_CONFIG_GLOBAL=/claudeconfig/gitconfig` so the git credential helper works there (see GitHub auth below).
 
@@ -234,7 +246,7 @@ Everything a sandbox tells Loop or asks of it goes over HTTP to Loop's own serve
 
 | Endpoint | Body | Used by |
 |---|---|---|
-| `POST /events` | `{ event: "agent-start" \| "agent-done" }` | the agent hooks |
+| `POST /events` | `{ event: "agent-start" \| "agent-done", session?, cli? }` (the conversation's id, and whose it is: only that CLI resumes it) | the agent hooks |
 | `POST /files?name=&caption=` | the file, `application/octet-stream`, with `Content-Length` | `loop-api.js show <file>` |
 | `POST /show` | `{ what: "logs" \| "metrics", kind, range, q, name, caption }` | `loop-api.js show logs`, `show metrics` |
 | `POST /git-credential` | `{ host, owner }` → `{ username, password }` or `{}` | the git credential helper |
@@ -249,9 +261,9 @@ Everything a sandbox tells Loop or asks of it goes over HTTP to Loop's own serve
 - **No sockets on the shared mount**: nothing a sandbox can reach in `/claudeconfig` answers requests; everything goes through the token-checked API. (Older Loop versions used Unix sockets there; startup deletes the leftover socket files.) The only socket is the git credential broker's, in Loop's own `/tmp`, for Loop's own git.
 - **Adding an event**: add it to `EVENTS` in `sandbox-api.js`, handle it in the `onEvent` callback in `server.js`, broadcast via the SSE helpers in `file-watcher.js`, and send it with `node /claudeconfig/loop-api.js event <name>`.
 
-**Hooks** (`agent-hooks.js`): at startup Loop writes `/claudeconfig/loop-notify-done.sh` (Claude Code `Stop`, Codex `notify`) and `loop-notify-start.sh` (`UserPromptSubmit`) and merges them into `/claudeconfig/settings.json`.
+**Hooks** (`agent-hooks.js`): at startup Loop writes `/claudeconfig/loop-notify-done.sh` and `loop-notify-start.sh`, and adds them to each CLI's hooks (the table under "Agent CLI").
 
-**Agent busy (title spinner)**: A second hook, `UserPromptSubmit` → `/claudeconfig/loop-notify-start.sh`, sends `agent-start`; `setAgentBusy()` in `file-watcher.js` tracks the busy flag and pushes an `agent-busy` SSE event (`{ busy }`, also sent in the `/events` snapshot), and the project screen shows a braille spinner in the tab title while it is set. `agent-done`, the agent session ending, and a sandbox restart clear it. Interrupting with Esc fires no hook, so agent PTY output is the backstop: 15s of silence while busy clears the flag (a working Claude Code redraws its spinner constantly). Codex has no prompt-submit hook, so it never shows the spinner.
+**Agent busy (title spinner)**: A second hook, `UserPromptSubmit` → `/claudeconfig/loop-notify-start.sh`, sends `agent-start`; `setAgentBusy()` in `file-watcher.js` tracks the busy flag and pushes an `agent-busy` SSE event (`{ busy }`, also sent in the `/events` snapshot), and the project screen shows a braille spinner in the tab title while it is set. `agent-done`, the agent session ending, and a sandbox restart clear it. Interrupting with Esc fires no hook, so agent PTY output is the backstop: 15s of silence while busy clears the flag (a working Claude Code redraws its spinner constantly).
 
 **SSE propagation**: `broadcastAgentDone(projectId)` in `file-watcher.js` sends an `agent-done` SSE event to all connected frontend clients for that project. The frontend listens in `_connectSse()` in `loop-project-screen.js`.
 
@@ -320,7 +332,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_HOST_PORTS` | `1` | `0`: published ports aren't bound on the node; apps are reached through their stack's Service (something else routes to it). |
 | `LOOP_APP_URL_TEMPLATE` | — | Each published dev-stack port's URL, instead of `http://<Loop's host>:<host port>`: `{project}`, `{kind}` (`dev`), `{port}` (container port); without `{port}` only the first published port gets one (`app-urls.js`). |
 | `LOOP_RELEASE_URL_TEMPLATE` | — | The same for releases (`{kind}` = `release`). |
-| `LOOP_AGENT_INSTRUCTIONS` | — | More instructions for the coding agents, one per line, after Loop's own (`agent-cli.js`): e.g. what apps must do where this deployment serves them. Claude Code gets them in its appended system prompt, Codex in `$CODEX_HOME/AGENTS.md`; a running agent sees a change when its sandbox next starts. |
+| `LOOP_AGENT_INSTRUCTIONS` | — | More instructions for the coding agents, one per line, after Loop's own (`agent-cli.js`): e.g. what apps must do where this deployment serves them. Claude Code gets them in its appended system prompt, the others in their instruction files; a running agent sees a change when its sandbox next starts. |
 | `LOOP_REGISTRY` | `127.0.0.1:5005` | Registry (`host[/path]`) for sandbox and stack images; Loop's repositories are `<LOOP_REGISTRY>/loop/<instance>/…`. Loopback hosts are spoken to over plain HTTP, any other over HTTPS. |
 | `LOOP_REGISTRY_HTTP` | — | `1`: plain HTTP for `LOOP_REGISTRY`'s host as well (BuildKit's own config must agree). |
 | `DOCKER_CONFIG` | `~/.docker` | Directory with the `config.json` holding registry credentials (`auths`, as `docker login` writes it, e.g. a mounted `kubernetes.io/dockerconfigjson` Secret with its key as `config.json`). Loop's registry calls answer Basic and Bearer (token) challenges with it, and `buildctl` reads the same file for pushes and base-image pulls. Credentials scoped to Loop's own repositories are enough (pull, push, delete, list tags): Loop never needs the registry's catalog. |
@@ -443,14 +455,14 @@ What a deployment in this mode needs: the registry reachable from the pod networ
 
 At a sandbox's memory limit the kernel kills all of it, the agent included: kubelets set `memory.oom.group`, and under gVisor the whole sandbox is one process to the kernel. Two things soften that:
 
-- **The memory guard** stops the largest program shortly before the limit (it keeps 15% free, at most 1 GiB), so the agent survives and sees its command fail. It runs inside `loop-watch.js` (no process of its own; `MAIN_SCRIPT` passes the session command's pid as `LOOP_MAIN_PID`), checks every second, five times a second above half the limit, and does nothing without a limit. Usage is cgroup v2's less file cache, or under gVisor the anonymous memory in `/proc/meminfo` (its cgroup usage counts mapped program files the host doesn't charge). `choose()` picks a *program*, e.g. a browser with all its processes but not the test runner driving it, and never the session's command, anything run from `/opt/loop`, or itself. What it stopped goes to `/tmp/loop-memory.log` (the agents' instructions mention it; Codex has only that), to `/tmp/loop-memory-note`, which the `PostToolUse`/`PostToolUseFailure` hooks hand to Claude Code once as `additionalContext`, and to Loop (`POST /memory-kill`). An image without `node` has no guard.
-- **After a whole sandbox was killed** (`OOMKilled`, read from the container's state: the pod's phase can lag), `getOrCreateSession()` says so in the new terminal and resumes a Claude Code conversation as after idle reaping, with a line in its system prompt about what happened. It doesn't prompt the agent to go on by itself, which could loop.
+- **The memory guard** stops the largest program shortly before the limit (it keeps 15% free, at most 1 GiB), so the agent survives and sees its command fail. It runs inside `loop-watch.js` (no process of its own; `MAIN_SCRIPT` passes the session command's pid as `LOOP_MAIN_PID`), checks every second, five times a second above half the limit, and does nothing without a limit. Usage is cgroup v2's less file cache, or under gVisor the anonymous memory in `/proc/meminfo` (its cgroup usage counts mapped program files the host doesn't charge). `choose()` picks a *program*, e.g. a browser with all its processes but not the test runner driving it, and never the session's command, anything run from `/opt/loop`, or itself. What it stopped goes to `/tmp/loop-memory.log` (the agents' instructions mention it), to `/tmp/loop-memory-note`, which the agents' hooks hand to the agent once, and to Loop (`POST /memory-kill`). An image without `node` has no guard.
+- **After a whole sandbox was killed** (`OOMKilled`, read from the container's state: the pod's phase can lag), `getOrCreateSession()` says so in the new terminal and resumes the agent's conversation as after idle reaping, and tells it what happened (Claude Code in its system prompt, the others through `LOOP_START_NOTE`). It doesn't prompt the agent to go on by itself, which could loop.
 
 Either way the project page shows a card under the agent's terminal until it's dismissed (`memory` SSE event, also in the `/events` snapshot; `DELETE /api/projects/:id/memory-notice`; `loop-memory-notice.js`). Only the latest notice per project is kept, in memory.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 
-With `LOOP_SANDBOX_IDLE_MINUTES=N`, a check every minute stops a project's agent and shell sandboxes (`destroyProjectSessions`, so pods and token Secrets) once, for N minutes, no browser has been attached to either terminal, neither terminal has printed anything (tmux's `window_activity`, which moves while an agent works since its spinner redraws), and the project has made no sandbox API call (`onRequest`). Pods Loop has no PTY for — after a Loop restart — are found with `runtime.listSessions()` and judged by API calls alone, counting from Loop's start. Stacks are not touched. The next connection starts the sandbox again. A Claude Code agent resumes its conversation: the hooks report Claude's `session_id` (`agent-start`/`agent-done` events), Loop keeps it on the project row (`agentSession`), the reaper flags the row (`agentResume`), and the next agent start runs `claude --resume <id>` (`takeAgentResume`, consumed once). It's by id because every project's agent runs in `/project`, so `--continue` would pick whichever project talked last. Codex agents restart fresh.
+With `LOOP_SANDBOX_IDLE_MINUTES=N`, a check every minute stops a project's agent and shell sandboxes (`destroyProjectSessions`, so pods and token Secrets) once, for N minutes, no browser has been attached to either terminal, neither terminal has printed anything (tmux's `window_activity`, which moves while an agent works since its spinner redraws), and the project has made no sandbox API call (`onRequest`). Pods Loop has no PTY for — after a Loop restart — are found with `runtime.listSessions()` and judged by API calls alone, counting from Loop's start. Stacks are not touched. The next connection starts the sandbox again. The agent resumes its conversation: the hooks report its id (`agent-start`/`agent-done` events), Loop keeps it on the project row (`agentSession`, and whose it is in `agentSessionCli`), the reaper flags the row (`agentResume`), and the next agent start resumes that id (`takeAgentResume`, consumed once; not if the project has switched CLIs since). It's by id because every project's agent runs in `/project`, so `--continue` would pick whichever project talked last.
 
 ### Operating an instance
 

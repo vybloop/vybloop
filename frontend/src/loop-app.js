@@ -3,12 +3,14 @@ import './loop-top-bar.js';
 import './loop-home-screen.js';
 import './loop-new-project-screen.js';
 import './loop-project-screen.js';
+import './loop-welcome-screen.js';
 
 class LoopApp extends LitElement {
   static properties = {
     _route: { state: true },
     _projectId: { state: true },
     _projects: { state: true },
+    _agentChosen: { state: true }, // null: not known yet
   };
 
   static styles = css`
@@ -35,12 +37,14 @@ class LoopApp extends LitElement {
     this._route = 'home';
     this._projectId = null;
     this._projects = [];
+    this._agentChosen = null;
     this._onPopState = this._onPopState.bind(this);
   }
 
   connectedCallback() {
     super.connectedCallback();
     this._fetchProjects();
+    this._fetchAgentChosen();
     this._applyLocation(window.location, false);
     window.addEventListener('popstate', this._onPopState);
 
@@ -55,6 +59,11 @@ class LoopApp extends LitElement {
     this.addEventListener('project-runtime', patchProject);
     // Persisted edits made elsewhere (e.g. the home screen moving a project into a folder).
     this.addEventListener('project-updated', patchProject);
+    this.addEventListener('agent-chosen', () => { this._agentChosen = true; });
+    this.addEventListener('ask-agent', () => {
+      this._agentChosen = false;
+      this._navigate('home', null);
+    });
     this.addEventListener('navigate-new', () => this._navigate('new', null));
     this.addEventListener('navigate-home', () => this._navigate('home', null));
     this.addEventListener('navigate-project', (e) => this._navigate('project', e.detail.id));
@@ -141,6 +150,17 @@ class LoopApp extends LitElement {
     this._applyLocation(window.location, false);
   }
 
+  // A new user picks an agent first (loop-welcome-screen.js). If the config
+  // can't be read, don't stand in the way.
+  async _fetchAgentChosen() {
+    let chosen = true;
+    try {
+      const res = await fetch('/api/config');
+      if (res.ok) chosen = (await res.json()).agentChosen !== false;
+    } catch {}
+    this._agentChosen = chosen;
+  }
+
   async _fetchProjects() {
     try {
       const res = await fetch('/api/projects');
@@ -159,7 +179,9 @@ class LoopApp extends LitElement {
   render() {
     return html`
       <div class="screen">
-        ${this._route === 'home' ? html`
+        ${this._route !== 'project' && !this._agentChosen ? (this._agentChosen === null ? '' : html`
+          <loop-welcome-screen></loop-welcome-screen>
+        `) : this._route === 'home' ? html`
           <loop-home-screen .projects=${this._projects}></loop-home-screen>
         ` : this._route === 'new' ? html`
           <loop-new-project-screen></loop-new-project-screen>

@@ -1,6 +1,6 @@
 # VybLoop
 
-A vibe coding IDE: sandboxed Claude Code (or Codex) agents per project, plus a web UI for git, running projects, and parallel workstreams.
+A vibe coding IDE: sandboxed coding agents per project (Claude Code, Codex, GitHub Copilot or Google Antigravity), plus a web UI for git, running projects, and parallel workstreams.
 
 ![Screenshot of the app](.github/images/readme-ss1.png)
 

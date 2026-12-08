@@ -14,7 +14,7 @@
 // being stored anywhere. Sandboxes get theirs through a Secret (see
 // runtime/k8s/sessions.js), never inline in a pod spec.
 //
-//   POST /sandbox-api/v1/events             { event: "agent-start" | "agent-done", session? }
+//   POST /sandbox-api/v1/events             { event: "agent-start" | "agent-done", session?, cli? }
 //                                           session: the agent's conversation id, if it has one
 //   POST /sandbox-api/v1/files?name=&caption=   body: the file (octet-stream)
 //   POST /sandbox-api/v1/show               { what: "logs" | "metrics", kind, range, q, name, caption }
@@ -40,6 +40,7 @@ export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 
 const EVENTS = new Set(['agent-start', 'agent-done']);
 const SESSION_ID = /^[A-Za-z0-9-]{1,100}$/;
+const CLI_ID = /^[a-z]{1,20}$/;
 
 // The signing key: LOOP_SANDBOX_API_KEY if set (base64), else a random key
 // generated once and kept at `path`.
@@ -76,7 +77,7 @@ export function verifyToken(key, token) {
 
 // The Express router. Handlers (all may be async):
 //   onRequest(projectId)                        optional; on every authenticated request
-//   onEvent(projectId, event, { session })
+//   onEvent(projectId, event, { session, cli })   the conversation's id and whose it is
 //   storeFile(projectId, readable, { name, caption, size }) -> entry | null
 //   showView(projectId, { what, kind, range, q, name, caption })   throws with .status 400
 //   getCredential(projectId, { host, owner }) -> { username, password } | null
@@ -108,7 +109,8 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView,
     if (!EVENTS.has(event)) return res.status(400).json({ error: `unknown event: ${event}` });
     const session = typeof req.body?.session === 'string' && SESSION_ID.test(req.body.session)
       ? req.body.session : undefined;
-    await onEvent(req.sandboxProject, event, { session });
+    const cli = typeof req.body?.cli === 'string' && CLI_ID.test(req.body.cli) ? req.body.cli : undefined;
+    await onEvent(req.sandboxProject, event, { session, cli });
     res.status(204).end();
   }));
 

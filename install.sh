@@ -88,7 +88,7 @@ ask() { # VAR PROMPT DEFAULT [secret]
 if [ ! -f "$ENV_FILE" ] && [ "$ONLY_LOOP" = 0 ]; then
   step "Settings"
   port=${PORT_ARG:-9876}
-  github="" anthropic="" openai=""
+  github="" anthropic="" openai="" gemini=""
   if interactive; then
     echo "  There's no .env yet, so here are the settings (Enter keeps the default)."
     echo "  They're saved to $ENV_FILE; edit it and rerun ./install.sh to change them."
@@ -103,6 +103,7 @@ if [ ! -f "$ENV_FILE" ] && [ "$ONLY_LOOP" = 0 ]; then
     ask github "GitHub token, to push and use private repos (or set it in Loop's settings)" "" secret
     ask anthropic "Anthropic API key (or log in to Claude from the agent tab)" "" secret
     ask openai "OpenAI API key, for Codex (or log in from the agent tab)" "" secret
+    ask gemini "Gemini API key, for Antigravity (or log in from the agent tab)" "" secret
   else
     port_in_use "$port" && die "port $port is taken; pass --port PORT"
   fi
@@ -112,7 +113,8 @@ if [ ! -f "$ENV_FILE" ] && [ "$ONLY_LOOP" = 0 ]; then
   [ -z "$github" ] || set_env GITHUB_TOKEN "$github"
   [ -z "$anthropic" ] || set_env ANTHROPIC_API_KEY "$anthropic"
   [ -z "$openai" ] || set_env OPENAI_API_KEY "$openai"
-  note "wrote $ENV_FILE (port $port${github:+, GitHub token}${anthropic:+, Anthropic key}${openai:+, OpenAI key})"
+  [ -z "$gemini" ] || set_env GEMINI_API_KEY "$gemini"
+  note "wrote $ENV_FILE (port $port${github:+, GitHub token}${anthropic:+, Anthropic key}${openai:+, OpenAI key}${gemini:+, Gemini key})"
 fi
 PORT=${PORT_ARG:-$(env_value PORT)}
 PORT=${PORT:-9876}
@@ -424,7 +426,7 @@ if [ "$ONLY_LOOP" = 0 ]; then
       --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   fi
   agent_env=()
-  for k in ANTHROPIC_API_KEY OPENAI_API_KEY; do
+  for k in ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY COPILOT_GITHUB_TOKEN; do
     v=$(env_value "$k"); if [ -n "$v" ]; then agent_env+=(--from-literal="$k=$v"); fi
   done
   kubectl -n "$WORK_NS" create secret generic loop-agent-env "${agent_env[@]}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
