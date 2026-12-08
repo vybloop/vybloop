@@ -4,6 +4,7 @@ import './loop-home-screen.js';
 import './loop-new-project-screen.js';
 import './loop-project-screen.js';
 import './loop-welcome-screen.js';
+import { tipsAfter } from './loop-tip.js';
 
 class LoopApp extends LitElement {
   static properties = {
@@ -11,6 +12,7 @@ class LoopApp extends LitElement {
     _projectId: { state: true },
     _projects: { state: true },
     _agentChosen: { state: true }, // null: not known yet
+    _tips: { state: true }, // the new-user pointers still to show (loop-tip.js)
   };
 
   static styles = css`
@@ -38,6 +40,7 @@ class LoopApp extends LitElement {
     this._projectId = null;
     this._projects = [];
     this._agentChosen = null;
+    this._tips = [];
     this._onPopState = this._onPopState.bind(this);
   }
 
@@ -60,7 +63,8 @@ class LoopApp extends LitElement {
     // Persisted edits made elsewhere (e.g. the home screen moving a project into a folder).
     this.addEventListener('project-updated', patchProject);
     this.addEventListener('agent-chosen', () => { this._agentChosen = true; });
-    this.addEventListener('navigate-new', () => this._navigate('new', null));
+    this.addEventListener('tip-done', e => this._tipDone(e.detail.id));
+    this.addEventListener('navigate-new', () => { this._tipDone('new'); this._navigate('new', null); });
     this.addEventListener('navigate-home', () => this._navigate('home', null));
     this.addEventListener('navigate-project', (e) => this._navigate('project', e.detail.id));
     this.addEventListener('project-created', (e) => {
@@ -157,7 +161,19 @@ class LoopApp extends LitElement {
       chosen = config?.agentChosen !== false;
     } catch {}
     this._config = config;
+    this._tips = config?.tips ?? [];
     this._agentChosen = chosen;
+  }
+
+  _tipDone(id) {
+    const tips = tipsAfter(this._tips, id);
+    if (tips.length === this._tips.length) return;
+    this._tips = tips;
+    fetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tips }),
+    }).catch(() => {}); // it shows again at the next page load
   }
 
   async _fetchProjects() {
@@ -181,11 +197,11 @@ class LoopApp extends LitElement {
         ${this._route !== 'project' && !this._agentChosen ? (this._agentChosen === null ? '' : html`
           <loop-welcome-screen .config=${this._config}></loop-welcome-screen>
         `) : this._route === 'home' ? html`
-          <loop-home-screen .projects=${this._projects}></loop-home-screen>
+          <loop-home-screen .projects=${this._projects} .tips=${this._tips}></loop-home-screen>
         ` : this._route === 'new' ? html`
           <loop-new-project-screen></loop-new-project-screen>
         ` : this._route === 'project' ? html`
-          <loop-project-screen .project=${this._currentProject}></loop-project-screen>
+          <loop-project-screen .project=${this._currentProject} .tips=${this._tips}></loop-project-screen>
         ` : ''}
       </div>
     `;

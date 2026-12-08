@@ -194,6 +194,8 @@ The agent terminal runs **Claude Code**, **Codex**, **GitHub Copilot CLI** or **
 
 **A new user is asked first**: while `config.agentChosen` is false, `loop-app.js` shows `loop-welcome-screen.js` instead of the home and new-project screens. Any pick sets it. An instance that has projects but no `agentChosen` counts as asked. `PATCH /api/config { agentChosen: false }` asks again at the next page load and deletes nothing (for testing; the UI has no button for it).
 
+**Then three pointers** (`loop-tip.js`) lead to a first running app: New project, Run (when a project first has a compose file) and Dev's link (when dev is first running with an address to open). `config.tips` lists those still to show; using a control ends its tip and the earlier ones for good, in every project. An instance that had projects before `tips` was recorded gets none; `PATCH /api/config { tips: ["new", "run", "open"] }` brings them back.
+
 **The choice is per project row**, which means per workstream — two workstreams of the same project can run different CLIs at once. `getAgentCli(id)` in `data.js` returns the row's own `agentCli` if it has one, else `config.agentCli`; a row only gets one when the user picks a CLI while that project is open. `sessionSpec()` resolves it at session start, so the CLI is baked into that container's argv for its lifetime.
 
 - `POST /api/projects/:id/agent-cli { agentCli }` — the top-bar switch on a project page. Stamps `agentCli` on the row, makes it `config.agentCli` (the default for rows that never chose), and calls `destroyProjectSessions(id, 'agent')` so **only that** agent terminal restarts; every other sandbox keeps running the CLI it started with. The terminal reconnects on its own.

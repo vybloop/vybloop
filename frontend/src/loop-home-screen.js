@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import './loop-top-bar.js';
+import { tipStyles } from './loop-tip.js';
 import {
   iconPlus, iconSearch, iconGrid, iconList, iconGit, iconBranch, iconChevron,
   iconMore, iconTrash, iconFolder, iconFolderPlus, iconPencil
@@ -15,6 +16,7 @@ const _modKey = _isMac ? '⌘' : 'Ctrl-';
 class LoopHomeScreen extends LitElement {
   static properties = {
     projects: { type: Array },
+    tips: { attribute: false },
     _search: { state: true },
     _viewMode: { state: true },
     _sortKey: { state: true },
@@ -28,7 +30,7 @@ class LoopHomeScreen extends LitElement {
     _dropTarget: { state: true },
   };
 
-  static styles = css`
+  static styles = [css`
     :host {
       display: flex;
       flex-direction: column;
@@ -703,7 +705,7 @@ class LoopHomeScreen extends LitElement {
       border-color: oklch(0.72 0.18 25 / 0.3);
     }
     .dialog-btn-danger:hover:not(:disabled) { background: oklch(0.72 0.18 25 / 0.25); }
-  `;
+  `, tipStyles];
 
   constructor() {
     super();
@@ -1596,10 +1598,13 @@ class LoopHomeScreen extends LitElement {
               ${iconFolderPlus}
               New folder
             </button>
-            <button class="btn-primary" @click=${this._navigateNew}>
-              ${iconPlus}
-              New project
-            </button>
+            <div class="tip-anchor">
+              <button class="btn-primary ${this.tips?.includes('new') ? 'tip-ring' : ''}" @click=${this._navigateNew}>
+                ${iconPlus}
+                New project
+              </button>
+              ${this.tips?.includes('new') ? html`<loop-tip tip="new"></loop-tip>` : ''}
+            </div>
           </div>
         </div>
         <div class="toolbar">

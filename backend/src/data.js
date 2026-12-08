@@ -38,7 +38,11 @@ export const AGENT_CLIS = offeredAgents(process.env.LOOP_AGENTS);
 // `agentChosen`: whether the user has picked an agent; until then the UI asks
 // (loop-welcome-screen.js). An instance from before it was recorded counts as
 // asked once it has projects.
-const DEFAULT_CONFIG = { terminalMode: 'direct', agentCli: 'claude', agentChosen: false, gitName: '', gitEmail: '', githubPat: '', portRange: '22000-23000', nextPort: 22000, timezone: DEFAULT_TIMEZONE };
+// `tips`: the new-user pointers still to show, in order (loop-tip.js): the New
+// project button, Run, opening the app. None for an instance that had
+// projects before they were recorded.
+const TIPS = ['new', 'run', 'open'];
+const DEFAULT_CONFIG = { terminalMode: 'direct', agentCli: 'claude', agentChosen: false, tips: TIPS, gitName: '', gitEmail: '', githubPat: '', portRange: '22000-23000', nextPort: 22000, timezone: DEFAULT_TIMEZONE };
 const DEFAULT_DB = { projects: [], folders: [], config: { ...DEFAULT_CONFIG } };
 
 function load() {
@@ -49,7 +53,7 @@ function load() {
     return {
       projects: parsed.projects ?? [],
       folders: parsed.folders ?? [],
-      config: { ...DEFAULT_CONFIG, agentChosen: !!parsed.projects?.length, ...(parsed.config ?? {}) },
+      config: { ...DEFAULT_CONFIG, agentChosen: !!parsed.projects?.length, tips: parsed.projects?.length ? [] : TIPS, ...(parsed.config ?? {}) },
     };
   } catch {
     return { ...DEFAULT_DB };
@@ -1176,6 +1180,7 @@ export function updateConfig(updates) {
   // Picking one answers the question; `agentChosen: false` asks it again.
   if (updates.agentCli !== undefined) config.agentChosen = true;
   if (typeof updates.agentChosen === 'boolean') config.agentChosen = updates.agentChosen;
+  if (Array.isArray(updates.tips)) config.tips = TIPS.filter(t => updates.tips.includes(t));
   if (!AGENT_CLIS.includes(config.agentCli)) config.agentCli = AGENT_CLIS[0];
   // When the range changes, restart the port cursor at the new range's start
   // and drop the dynamic workstream ports so they are re-taken from the new

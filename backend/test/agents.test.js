@@ -51,6 +51,13 @@ test('agentChosen: instances with projects count as asked; picking answers; it c
   assert.equal(data.updateConfig({ agentCli: 'nope' }).agentCli, 'claude');
 });
 
+test('tips: none for an instance that had projects; kept in order, unknown ones dropped', () => {
+  assert.deepEqual(data.getConfig().tips, []);
+  assert.deepEqual(data.updateConfig({ tips: ['open', 'nope', 'new'] }).tips, ['new', 'open']);
+  assert.deepEqual(data.updateConfig({ gitName: 'y' }).tips, ['new', 'open']);
+  assert.deepEqual(data.updateConfig({ tips: [] }).tips, []);
+});
+
 test('LOOP_AGENTS: only those are offered, and a project on another runs the default', () => {
   assert.deepEqual(data.offeredAgents(undefined), ['claude', 'codex', 'copilot', 'antigravity']);
   assert.deepEqual(data.offeredAgents(''), data.offeredAgents(undefined));

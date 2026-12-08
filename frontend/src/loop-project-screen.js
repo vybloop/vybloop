@@ -9,6 +9,7 @@ import './loop-logs-view.js';
 import './loop-metrics-view.js';
 import './loop-release-page.js';
 import './loop-setup-page.js';
+import { tipDone, tipStyles } from './loop-tip.js';
 import './loop-agent-access.js';
 import './loop-memory-notice.js';
 import { PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './project-views.js';
@@ -100,6 +101,7 @@ const _modKey = _isMac ? '⌘' : 'Ctrl-';
 class LoopProjectScreen extends LitElement {
   static properties = {
     project: { type: Object },
+    tips: { attribute: false }, // the new-user pointers still to show (loop-tip.js)
     // Release summary (GET /api/projects/:id/release, then SSE 'release'), for
     // projects with a compose file; workstreams don't deploy.
     _release: { state: true },
@@ -184,7 +186,7 @@ class LoopProjectScreen extends LitElement {
     _sidebarWidth: { state: true },
   };
 
-  static styles = [css`
+  static styles = [tipStyles, css`
     :host {
       display: flex;
       flex-direction: column;
@@ -887,19 +889,23 @@ class LoopProjectScreen extends LitElement {
       font: 13px var(--font-sans); padding: 0 10px; cursor: pointer; text-decoration: none; white-space: nowrap;
     }
     .env > :first-child { border-left: 0; gap: 7px; padding-left: 12px; }
-    .env button:hover:not(:disabled), .env a:hover { background: var(--bg-3); color: var(--fg-0); }
+    .env button:hover:not(:disabled) { background: var(--bg-3); color: var(--fg-0); }
     .env b { font-weight: 600; color: var(--fg-0); }
     .env .go, .env .go:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); }
     .env .go:hover { filter: brightness(1.08); }
     .env .icon { justify-content: center; width: 36px; padding: 0; }
     .env .icon svg { width: 15px; height: 15px; }
     .env .icon:disabled { opacity: 0.5; cursor: default; }
-    .env a svg { width: 12px; height: 12px; color: var(--fg-3); }
+    .env a svg { width: 12px; height: 12px; }
     .env .stale { color: var(--warn); }
+    .env a, .env a:hover { background: var(--accent); color: var(--accent-fg); }
+    .env a:hover { filter: brightness(1.08); }
+    .env a b { color: inherit; }
     .env-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: none; }
     .env-dot.on { background: var(--add); }
     .env-dot.busy { background: var(--warn); animation: pulseDot 2s ease-in-out infinite; color: var(--warn); }
     .env-dot.bad { background: var(--del); }
+    .env a .env-dot { background: currentColor; }
     /* The name gives way first, so the controls stay on one line */
     .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
     .crumbs > * { flex: none; }
@@ -3688,14 +3694,33 @@ class LoopProjectScreen extends LitElement {
       </main>`;
   }
 
-  // Dev and the release. Dev's state opens the app when it's up, otherwise its
-  // logs; the release's opens the Release page, which links to the app.
+  // The port Dev links to.
+  get _appPort() {
+    return this._ports.find(p => p.url || p.hostPort);
+  }
+
+  // Dev is running and has an address to open.
+  get _appReady() {
+    return this._running && !this._stopping && !this._buildError && !!this._appPort;
+  }
+
+  // The new-user pointer Dev's controls have now, if any.
+  get _tip() {
+    if (!this.project?.hasCompose) return '';
+    if (this._appReady) return this.tips?.includes('open') ? 'open' : '';
+    return !this._running && !this._stopping && !this._buildError && this.tips?.includes('run') ? 'run' : '';
+  }
+
+  // Dev and the release. Dev's state opens the app when it's up (then it's green),
+  // otherwise its logs; the release's opens the Release page, which links to
+  // the app.
   _renderEnvs() {
     if (!this.project?.hasCompose) return '';
     const starting = this._running && !this._ports.length;
+    const tip = this._tip;
     const up = this._running || this._stopping;
     const [dot, state] = this._stopping ? ['busy', 'stopping…'] : this._buildError ? ['bad', 'failed'] : starting ? ['busy', 'starting…'] : this._running ? ['on', 'running'] : ['', 'stopped'];
-    const port = this._ports.find(p => p.url || p.hostPort);
+    const port = this._appPort;
     const devUrl = port && this._appUrl(port);
     const r = this._release;
     const deploying = r?.deploying != null;
@@ -3705,12 +3730,15 @@ class LoopProjectScreen extends LitElement {
     const dev = html`<span class="env-dot ${dot}"></span><b>Dev</b> <span class=${dot === 'on' ? 'fine' : ''}>${state}</span>`;
     return html`
       <div class="envs">
-        <div class="env">
-          ${devUrl && dot === 'on'
-            ? html`<a href=${devUrl} target="_blank" rel="noopener noreferrer" title=${`Open ${devUrl}`}>${dev}${iconExternal}</a>`
+        <div class="tip-anchor">
+        <div class="env ${tip ? 'tip-ring' : ''}">
+          ${this._appReady
+            ? html`<a @click=${() => tipDone(this, 'open')} href=${devUrl} target="_blank" rel="noopener noreferrer" title=${`Open ${devUrl}`}>${dev}${iconExternal}</a>`
             : html`<button title=${this._buildError || "Dev's logs"} @click=${() => this._openLogs('dev')}>${dev}</button>`}
           ${this._running && !this._stopping ? html`<button class="icon ${this._stale ? 'stale' : ''}" aria-label="Restart dev" title=${this._stale ? 'Files changed: restart to apply' : 'Restart dev'} @click=${this._restartRun}>${iconRefresh}</button>` : ''}
           <button class="icon ${up ? '' : 'go'}" aria-label=${up ? 'Stop dev' : 'Run dev'} title=${up ? 'Stop dev' : 'Run dev'} ?disabled=${this._stopping} @click=${this._toggleRun}>${up ? iconStop : iconPlay}</button>
+        </div>
+        ${tip ? html`<loop-tip tip=${tip} ?start=${this._narrow} ?private=${!!this._appPort?.url} style="--tip-arrow:${tip === 'open' ? 100 : 12}px"></loop-tip>` : ''}
         </div>
         ${this._canDeploy ? html`
           <div class="env">
@@ -4452,6 +4480,7 @@ class LoopProjectScreen extends LitElement {
 
   async _toggleRun() {
     if (!this.project) return;
+    if (!this._running) tipDone(this, 'run');
     this._buildError = '';
     try {
       const res = await fetch(`/api/projects/${this.project.id}/run`, { method: 'POST' });
@@ -5327,7 +5356,7 @@ class LoopProjectScreen extends LitElement {
                   class="tab ${this._activeTab === tab ? 'active' : ''}"
                   @click=${() => this._activeTab = tab}
                 >
-                  ${{ agent: 'Agent', shell: 'Shell', changes: 'Project' }[tab]}${tab === 'changes' && changeCount > 0 ? html` <span class="count-badge">${changeCount}</span>` : ''}
+                  ${{ agent: 'Agent', shell: 'Shell', changes: 'Project' }[tab]}${tab === 'changes' && changeCount > 0 ? html` <span class="count-badge">${changeCount}</span>` : ''}${tab === 'changes' && this._activeTab !== tab && this._tip ? html`<span class="new-dot"></span>` : ''}
                 </div>
               `)}
               ${this._openFiles.map(({ path, dirty }) => {
