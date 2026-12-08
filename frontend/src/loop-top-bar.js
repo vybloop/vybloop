@@ -16,6 +16,7 @@ import './loop-settings-dialog.js';
 class LoopTopBar extends LitElement {
   static properties = {
     noMenu: { type: Boolean }, // without the ☰ menu
+    homeLink: { type: Boolean }, // the logo goes to the project list (always, in a project)
     // The project (or workstream) the page is showing, when there is one.
     project: { attribute: false },
     _configOpen: { state: true },
@@ -56,17 +57,22 @@ class LoopTopBar extends LitElement {
       align-items: center;
       gap: 10px;
     }
-    .logo-svg {
-      display: flex;
-      align-items: center;
-    }
+    a.logo-area { text-decoration: none; border-radius: var(--radius); }
+    a.logo-area:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    /* In a project the logo is as wide as the buttons of the rail below it
+       (.rail in loop-project-screen.js) and lines up with them; the name
+       lines up with the sidebar's contents. */
+    .in-project { padding-left: 6px; }
+    .in-project .left { gap: 19px; }
+    .in-project .logo-area { flex: none; width: 72px; height: 40px; justify-content: center; transition: background 0.12s; }
+    .in-project .logo-area:hover { background: var(--bg-2); }
+    .in-project .logo-area:focus-visible { outline-offset: -2px; }
     .logo-text {
       font-size: 17px;
       font-weight: 600;
       color: var(--fg-0);
       letter-spacing: -0.02em;
     }
-    @media (max-width: 960px) { .in-project .logo-text { display: none; } }
     .breadcrumb {
       display: flex;
       align-items: center;
@@ -371,19 +377,31 @@ class LoopTopBar extends LitElement {
     `;
   }
 
+  // A plain click stays in the app; the browser handles the rest (new tab…).
+  _goHome(e) {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    this.dispatchEvent(new CustomEvent('navigate-home', { bubbles: true, composed: true }));
+  }
+
+  // In a project, its name takes the place of "loop".
+  _renderLogo() {
+    return html`
+      <svg width="26" height="20" viewBox="0 0 26 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M13 10C13 7.5 11 4 7.5 4C4 4 2 6.5 2 9.5C2 13.5 5 16 8 16C11 16 13 13.5 13 10Z" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        <path d="M13 10C13 7.5 15 4 18.5 4C22 4 24 6.5 24 9.5C24 13.5 21 16 18 16C15 16 13 13.5 13 10Z" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      </svg>
+      ${this.project ? '' : html`<span class="logo-text">loop</span>`}
+    `;
+  }
+
   render() {
     return html`
       <div class="topbar ${this.project ? 'in-project' : ''}">
         <div class="left">
-          <div class="logo-area">
-            <div class="logo-svg">
-              <svg width="26" height="20" viewBox="0 0 26 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M13 10C13 7.5 11 4 7.5 4C4 4 2 6.5 2 9.5C2 13.5 5 16 8 16C11 16 13 13.5 13 10Z" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-                <path d="M13 10C13 7.5 15 4 18.5 4C22 4 24 6.5 24 9.5C24 13.5 21 16 18 16C15 16 13 13.5 13 10Z" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-              </svg>
-            </div>
-            <span class="logo-text">loop</span>
-          </div>
+          ${this.project || this.homeLink ? html`
+            <a class="logo-area" href="/" title="All projects" aria-label="All projects" @click=${this._goHome}>${this._renderLogo()}</a>
+          ` : html`<div class="logo-area">${this._renderLogo()}</div>`}
           <div class="breadcrumb">
             <slot name="breadcrumb"></slot>
           </div>

@@ -806,7 +806,7 @@ class LoopNewProjectScreen extends LitElement {
       : this._submitting ? 'Creating project…'
       : this._kind === 'existing' ? 'Import repository' : 'Create project';
     return html`
-      <loop-top-bar></loop-top-bar>
+      <loop-top-bar homeLink></loop-top-bar>
       <div class="content">
         <div class="form-card">
           <button class="back-link" @click=${this._cancel}>
