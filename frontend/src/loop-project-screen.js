@@ -3683,7 +3683,7 @@ class LoopProjectScreen extends LitElement {
       <main class="side">
         ${this._renderOffer()}
         ${page === 'release' ? html`<loop-release-page .project=${this.project} .summary=${this._release} @open-logs=${() => this._openLogs('release')}></loop-release-page>`
-          : page === 'setup' ? html`<loop-setup-page .project=${this.project} @agent-cli-changed=${this._onAgentCliChanged}></loop-setup-page>`
+          : page === 'setup' ? html`<loop-setup-page .project=${this.project} .config=${this._config} @agent-cli-changed=${this._onAgentCliChanged}></loop-setup-page>`
           : this._renderView(page, false)}
       </main>`;
   }

@@ -80,7 +80,7 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `PATCH` | `/api/folders/:folderId` | Rename a folder. Body: `{ name }`. |
 | `DELETE` | `/api/folders/:folderId` | Delete a folder; its projects move back to the top level (never deleted). |
 | `GET` | `/api/templates` | List available project templates. |
-| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range) and `resourceHistory` (true with `LOOP_METRICS_URL`: projects have a **Metrics** page) and `logHistory` (true with `LOOP_LOGS_URL`: the Logs page goes back in time). |
+| `GET` | `/api/config` | Get config (e.g. `terminalMode`), plus read-only `agents` (the agent CLIs offered, `LOOP_AGENTS`), `hostPorts` (false with `LOOP_HOST_PORTS=0`: the UI then hides the port range) and `resourceHistory` (true with `LOOP_METRICS_URL`: projects have a **Metrics** page) and `logHistory` (true with `LOOP_LOGS_URL`: the Logs page goes back in time). |
 | `GET` | `/api/projects/:id/resources` | The project's resource history (see "Resource history"): `?range=1h\|6h\|24h\|7d` (default `24h`); `{ enabled: false }` without a metrics source. |
 | `GET` | `/api/projects/:id/app-metrics` | The project's own app metrics (see "Resource history"): `{ enabled, names: [{ name, type }], targets: [{ kind, up, series, seriesLimit, dropped, samples, sampleLimit }] }`. |
 | `GET` | `/api/projects/:id/app-metrics/series` | One app metric over time: `?name=&type=counter\|gauge\|histogram&kind=dev\|release&range=`; `{ series: [{ label, values }], other: { count, values } \| null, … }`. |
@@ -332,6 +332,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_HOST_PORTS` | `1` | `0`: published ports aren't bound on the node; apps are reached through their stack's Service (something else routes to it). |
 | `LOOP_APP_URL_TEMPLATE` | — | Each published dev-stack port's URL, instead of `http://<Loop's host>:<host port>`: `{project}`, `{kind}` (`dev`), `{port}` (container port); without `{port}` only the first published port gets one (`app-urls.js`). |
 | `LOOP_RELEASE_URL_TEMPLATE` | — | The same for releases (`{kind}` = `release`). |
+| `LOOP_AGENTS` | all | The agent CLIs this Loop offers, comma-separated (`claude,codex,copilot,antigravity`). The others aren't shown or accepted; a project that had picked one runs the default. They're still installed with the rest. An unknown name stops Loop at start. |
 | `LOOP_AGENT_INSTRUCTIONS` | — | More instructions for the coding agents, one per line, after Loop's own (`agent-cli.js`): e.g. what apps must do where this deployment serves them. Claude Code gets them in its appended system prompt, the others in their instruction files; a running agent sees a change when its sandbox next starts. |
 | `LOOP_REGISTRY` | `127.0.0.1:5005` | Registry (`host[/path]`) for sandbox and stack images; Loop's repositories are `<LOOP_REGISTRY>/loop/<instance>/…`. Loopback hosts are spoken to over plain HTTP, any other over HTTPS. |
 | `LOOP_REGISTRY_HTTP` | — | `1`: plain HTTP for `LOOP_REGISTRY`'s host as well (BuildKit's own config must agree). |

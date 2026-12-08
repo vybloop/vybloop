@@ -1,12 +1,13 @@
 import { LitElement, html, css } from 'lit';
 import './loop-top-bar.js';
-import { AGENTS } from './agents.js';
+import { offered } from './agents.js';
 
 // The first thing a new user sees: which coding agent to use. loop-app shows
 // it instead of the home and new-project screens while the config's
 // `agentChosen` is false. Sends `agent-chosen`.
 class LoopWelcomeScreen extends LitElement {
   static properties = {
+    config: { attribute: false },
     _picked: { state: true },
     _saving: { state: true },
     _error: { state: true },
@@ -82,7 +83,7 @@ class LoopWelcomeScreen extends LitElement {
           </div>
           <fieldset>
             <legend>Coding agent</legend>
-            ${AGENTS.map(a => html`
+            ${offered(this.config).map(a => html`
               <label>
                 <input type="radio" name="agent" value=${a.id} .checked=${this._picked === a.id} @change=${() => { this._picked = a.id; }}>
                 <span><span class="name">${a.label} ${a.maker ? html`<span class="maker">by ${a.maker}</span>` : ''}</span><span class="account">${a.account}</span></span>

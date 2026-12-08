@@ -24,7 +24,16 @@ const DB_PATH = process.env.LOOP_DB_PATH || join(__dirname, '../../data/projects
 const DEFAULT_TIMEZONE = 'America/Los_Angeles';
 // The agent CLIs the sandbox can run. `config.agentCli` is the default; a
 // project row may carry its own `agentCli` that overrides it (see getAgentCli).
-export const AGENT_CLIS = ['claude', 'codex', 'copilot', 'antigravity'];
+// LOOP_AGENTS (comma-separated) offers only some of them; a project whose CLI
+// isn't offered runs the default.
+const ALL_AGENT_CLIS = ['claude', 'codex', 'copilot', 'antigravity'];
+export function offeredAgents(setting) {
+  const ids = (setting ?? '').split(',').map(s => s.trim()).filter(Boolean);
+  const unknown = ids.filter(id => !ALL_AGENT_CLIS.includes(id));
+  if (unknown.length) throw new Error(`LOOP_AGENTS: unknown agent "${unknown[0]}" (${ALL_AGENT_CLIS.join(', ')})`);
+  return ids.length ? ALL_AGENT_CLIS.filter(id => ids.includes(id)) : ALL_AGENT_CLIS;
+}
+export const AGENT_CLIS = offeredAgents(process.env.LOOP_AGENTS);
 
 // `agentChosen`: whether the user has picked an agent; until then the UI asks
 // (loop-welcome-screen.js). An instance from before it was recorded counts as
@@ -1052,7 +1061,7 @@ if (config.gitName || config.gitEmail) applyGitAuthor(config.gitName, config.git
 // log history (LOOP_LOGS_URL, log-history.js).
 export function getConfig() {
   const { githubPat: _, ...rest } = config;
-  return { ...rest, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL, logHistory: !!process.env.LOOP_LOGS_URL };
+  return { ...rest, agentCli: getAgentCli(), agents: AGENT_CLIS, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL, logHistory: !!process.env.LOOP_LOGS_URL };
 }
 
 // The effective IANA zone for the sandbox containers. An empty/unset value
@@ -1065,12 +1074,12 @@ export function getTimezone() {
 // global default for projects that have no choice of their own). A project row
 // carries `agentCli` only once the user has picked one for it explicitly, so
 // switching the default never disturbs a workstream that made its own choice.
-// Anything unrecognised falls back to Claude Code so a hand-edited
-// projects.json can't leave the agent unstartable.
+// Anything unrecognised or not offered falls back to the first one offered
+// (normally Claude Code), so the agent can always start.
 export function getAgentCli(projectId) {
   const project = projectId ? projects.find(p => p.id === projectId) : null;
   if (project && AGENT_CLIS.includes(project.agentCli)) return project.agentCli;
-  return AGENT_CLIS.includes(config.agentCli) ? config.agentCli : 'claude';
+  return AGENT_CLIS.includes(config.agentCli) ? config.agentCli : AGENT_CLIS[0];
 }
 
 // Pin one project (or workstream) to a CLI, and make it the default for
@@ -1167,7 +1176,7 @@ export function updateConfig(updates) {
   // Picking one answers the question; `agentChosen: false` asks it again.
   if (updates.agentCli !== undefined) config.agentChosen = true;
   if (typeof updates.agentChosen === 'boolean') config.agentChosen = updates.agentChosen;
-  if (!AGENT_CLIS.includes(config.agentCli)) config.agentCli = 'claude';
+  if (!AGENT_CLIS.includes(config.agentCli)) config.agentCli = AGENT_CLIS[0];
   // When the range changes, restart the port cursor at the new range's start
   // and drop the dynamic workstream ports so they are re-taken from the new
   // range's top the next time each workstream runs.

@@ -7,8 +7,11 @@ export const AGENTS = [
   { id: 'antigravity', label: 'Antigravity', maker: 'Google', account: 'Uses your Google account.' },
 ];
 
+// Those this Loop offers (the config's `agents`; all until it's known).
+export const offered = config => AGENTS.filter(a => config?.agents?.includes(a.id) ?? true);
+
 export const agentId = id => (AGENTS.some(a => a.id === id) ? id : 'claude');
 
 // "Claude Code 2.1.0, Codex 0.9.0, …" from an update's { versions }.
-export const versionList = versions =>
-  AGENTS.map(a => `${a.label} ${versions[a.id] ?? '(not installed: the download failed)'}`).join(', ');
+export const versionList = (versions, config) =>
+  offered(config).map(a => `${a.label} ${versions[a.id] ?? '(not installed: the download failed)'}`).join(', ');

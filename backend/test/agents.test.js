@@ -51,6 +51,21 @@ test('agentChosen: instances with projects count as asked; picking answers; it c
   assert.equal(data.updateConfig({ agentCli: 'nope' }).agentCli, 'claude');
 });
 
+test('LOOP_AGENTS: only those are offered, and a project on another runs the default', () => {
+  assert.deepEqual(data.offeredAgents(undefined), ['claude', 'codex', 'copilot', 'antigravity']);
+  assert.deepEqual(data.offeredAgents(''), data.offeredAgents(undefined));
+  assert.throws(() => data.offeredAgents('claude,nope'), /unknown agent "nope"/);
+  // Read at start, so in a process of its own.
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    await import('./test/setup.js');
+    const d = await import('./src/data.js');
+    const start = [d.getAgentCli('ag'), d.getAgentCli('cp'), d.setProjectAgentCli('demo', 'antigravity')];
+    console.log('RESULT' + JSON.stringify([...start, d.updateConfig({ agentCli: 'antigravity' }).agentCli, d.getConfig().agents]));
+  `], { cwd: join(import.meta.dirname, '..'), env: { ...process.env, LOOP_AGENTS: 'copilot, claude,codex' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.split('RESULT')[1]), ['claude', 'copilot', null, 'claude', ['claude', 'codex', 'copilot']]);
+});
+
 test('instructions and hooks reach every agent, beside what the user has', () => {
   const root = temp();
   mkdirSync(join(root, 'codex'));

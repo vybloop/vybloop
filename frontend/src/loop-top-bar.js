@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit';
-import { AGENTS, agentId, versionList } from './agents.js';
+import { offered, agentId, versionList } from './agents.js';
 import { iconMenu } from './icons.js';
 import './loop-volumes-dialog.js';
 import './loop-sandbox-dialog.js';
@@ -324,7 +324,7 @@ class LoopTopBar extends LitElement {
       this._menuOpen = false;
       const v = body.versions;
       if (v) {
-        alert(`Agent CLIs updated: ${versionList(v)}`);
+        alert(`Agent CLIs updated: ${versionList(v, this._config)}`);
       }
     } catch (err) {
       alert(`${action === 'update-agents' ? 'Agent CLI update' : 'Sandbox restart'} failed: ${err.message}`);
@@ -415,7 +415,7 @@ class LoopTopBar extends LitElement {
                 <div class="menu-section">
                   <div class="menu-label">Agent CLI</div>
                   <div role="radiogroup" aria-label="Agent CLI">
-                    ${AGENTS.map(a => html`
+                    ${offered(this._config).map(a => html`
                       <button
                         class="menu-item agent" role="radio" aria-checked=${a.id === this._agentCli ? 'true' : 'false'}
                         @click=${() => this._setAgentCli(a.id)}

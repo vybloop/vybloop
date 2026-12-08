@@ -150,10 +150,13 @@ class LoopApp extends LitElement {
   // can't be read, don't stand in the way.
   async _fetchAgentChosen() {
     let chosen = true;
+    let config = null;
     try {
       const res = await fetch('/api/config');
-      if (res.ok) chosen = (await res.json()).agentChosen !== false;
+      if (res.ok) config = await res.json();
+      chosen = config?.agentChosen !== false;
     } catch {}
+    this._config = config;
     this._agentChosen = chosen;
   }
 
@@ -176,7 +179,7 @@ class LoopApp extends LitElement {
     return html`
       <div class="screen">
         ${this._route !== 'project' && !this._agentChosen ? (this._agentChosen === null ? '' : html`
-          <loop-welcome-screen></loop-welcome-screen>
+          <loop-welcome-screen .config=${this._config}></loop-welcome-screen>
         `) : this._route === 'home' ? html`
           <loop-home-screen .projects=${this._projects}></loop-home-screen>
         ` : this._route === 'new' ? html`

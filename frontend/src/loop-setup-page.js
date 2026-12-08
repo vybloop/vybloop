@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import './loop-sandbox-dialog.js';
 import './loop-volumes-dialog.js';
-import { AGENTS, agentId, versionList } from './agents.js';
+import { offered, agentId, versionList } from './agents.js';
 import { tabBar, viewStyles } from './project-views.js';
 
 // The Setup page: the agent CLI of this project or workstream, updating the
@@ -9,6 +9,7 @@ import { tabBar, viewStyles } from './project-views.js';
 class LoopSetupPage extends LitElement {
   static properties = {
     project: { attribute: false },
+    config: { attribute: false }, // GET /api/config
     _tab: { state: true },
     _cli: { state: true }, // picked, until the project row has it
     _busy: { state: true },
@@ -82,7 +83,7 @@ class LoopSetupPage extends LitElement {
   _update() {
     return this._do('update', async () => {
       const { versions: v } = await this._fetch('/api/sandbox/update-agents', { method: 'POST' });
-      return v ? `Updated: ${versionList(v)}.` : 'Updated.';
+      return v ? `Updated: ${versionList(v, this.config)}.` : 'Updated.';
     });
   }
 
@@ -124,7 +125,7 @@ class LoopSetupPage extends LitElement {
     return html`<div class="agent">
       <fieldset>
         <legend>Agent for this ${here}</legend>
-        ${AGENTS.map(({ id, label }) => html`
+        ${offered(this.config).map(({ id, label }) => html`
           <label><input type="radio" name="cli" .checked=${cli === id} ?disabled=${!!this._busy} @change=${() => this._setCli(id)}> ${label}</label>`)}
         <span class="muted">Switching restarts this ${here}'s agent. Others keep theirs.</span>
         ${this._renderNote('cli')}
