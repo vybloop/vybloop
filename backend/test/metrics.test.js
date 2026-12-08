@@ -54,8 +54,8 @@ test('why something did not start', () => {
 });
 
 test('served on their own port, only when asked for', async () => {
-  assert.equal(serveMetrics(''), null);
-  const server = serveMetrics('0', createMetrics());
+  assert.equal(serveMetrics({ port: '' }), null);
+  const server = serveMetrics({ port: '0', m: createMetrics() });
   await once(server, 'listening');
   const url = `http://127.0.0.1:${server.address().port}`;
   assert.match(await (await fetch(`${url}/metrics`)).text(), /^# HELP loop_sandbox_starts_total/);

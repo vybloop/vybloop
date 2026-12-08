@@ -124,7 +124,7 @@ export class TerminalSession {
   _handleInput(ptyProc, msg) {
     try {
       const obj = JSON.parse(msg);
-      if (obj.type === 'input') ptyProc.write(obj.data);
+      if (obj.type === 'input') { this.onInput?.(obj.data); ptyProc.write(obj.data); }
       else if (obj.type === 'resize') ptyProc.resize(obj.cols, obj.rows);
     } catch {
       ptyProc.write(msg.toString());
@@ -259,7 +259,7 @@ export class DirectSession {
   _handleInput(msg) {
     try {
       const obj = JSON.parse(msg);
-      if (obj.type === 'input') this._pty.write(obj.data);
+      if (obj.type === 'input') { this.onInput?.(obj.data); this._pty.write(obj.data); }
       else if (obj.type === 'resize') this._pty.resize(obj.cols, obj.rows);
     } catch {
       this._pty.write(msg.toString());

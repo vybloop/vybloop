@@ -28,6 +28,7 @@
 //       requests.memory (bytes) and requests.cpu (millicores)
 //   stopBuildkit() — throws with .status 409 while a build needs it;
 //   buildkitIdle() -> whether none does
+//   stacksStarting() -> whether a dev stack is being built or started
 //   setMakeRoom(fn) — asked when the quota refuses a pod (make-room.js)
 //   sessionOutOfMemory(projectId, type) -> { at, limit } if its sandbox was killed
 //       at its memory limit and not replaced yet, else null

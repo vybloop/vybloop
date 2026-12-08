@@ -233,6 +233,8 @@ export function broadcastAgentDone(projectId) {
 const AGENT_QUIET_MS = 15000;
 const agentBusyTimers = new Map(); // projectId -> quiet-timeout handle
 
+export const anyAgentBusy = () => agentBusyTimers.size > 0;
+
 export function isAgentBusy(projectId) {
   return agentBusyTimers.has(projectId);
 }

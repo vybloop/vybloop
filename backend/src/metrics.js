@@ -122,9 +122,17 @@ export const metrics = createMetrics();
 // that threw it knew.
 export const outcomeOf = err => (err.cancelled ? 'cancelled' : err.quota ? 'quota' : err.capacity ? 'capacity' : typeof err.cause === 'string' ? err.cause : 'error');
 
-export function serveMetrics(port = process.env.LOOP_METRICS_PORT, m = metrics) {
+// activity: activity.js's, served next to them.
+export function serveMetrics({ port = process.env.LOOP_METRICS_PORT, m = metrics, activity = null } = {}) {
   if (port === undefined || port === '') return null;
   const server = createServer((req, res) => {
+    if (activity && req.method === 'GET' && req.url === '/activity') {
+      activity().then(a => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(a)), (err) => {
+        console.error('[activity]', err.message);
+        res.writeHead(503).end();
+      });
+      return;
+    }
     if (req.method !== 'GET' || req.url !== '/metrics') { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' }).end(m.render());
   });

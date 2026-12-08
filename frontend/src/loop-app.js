@@ -4,6 +4,7 @@ import './loop-home-screen.js';
 import './loop-new-project-screen.js';
 import './loop-project-screen.js';
 import './loop-welcome-screen.js';
+import './loop-update-notice.js';
 import { tipsAfter } from './loop-tip.js';
 
 class LoopApp extends LitElement {
@@ -204,6 +205,7 @@ class LoopApp extends LitElement {
           <loop-project-screen .project=${this._currentProject} .tips=${this._tips}></loop-project-screen>
         ` : ''}
       </div>
+      <loop-update-notice></loop-update-notice>
     `;
   }
 }

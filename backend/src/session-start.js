@@ -39,6 +39,7 @@ export function createStartStatus() {
       for (const ws of sockets.get(key) ?? []) send(ws, status);
     },
     forget: key => latest.delete(key),
+    anyStarting: () => [...latest.values()].some(s => s.state === 'starting'),
     join(key, ws) {
       if (!sockets.has(key)) sockets.set(key, new Set());
       const set = sockets.get(key);

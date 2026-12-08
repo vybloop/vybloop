@@ -4,7 +4,7 @@ import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import { fileURLToPath } from 'url';
 import { dirname, join, extname } from 'path';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { TerminalSession, DirectSession } from './terminal-session.js';
 import { sessionSpec, installAgentConfigs, setSandboxApi } from './agent-cli.js';
 import { agentsReady, ensureAgents, updateAgents } from './agent-toolchain.js';
@@ -73,9 +73,10 @@ import {
   takeAgentResume,
   setHostNetwork,
   AGENT_CLIS,
+  anyCloning,
 } from './data.js';
 import { listTemplates } from './templates.js';
-import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone, broadcastSharedFile, setAgentBusy, isAgentBusy, noteAgentOutput, notifyProjectStarted, notifyProjectStopped, isProjectStale, destroyWatcher, notifyWorkspaceChanged, broadcastEvent } from './file-watcher.js';
+import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone, broadcastSharedFile, setAgentBusy, isAgentBusy, anyAgentBusy, noteAgentOutput, notifyProjectStarted, notifyProjectStopped, isProjectStale, destroyWatcher, notifyWorkspaceChanged, broadcastEvent } from './file-watcher.js';
 import { installAgentHooks } from './agent-hooks.js';
 import {
   installShareTool, storeSharedFile, listSharedFiles, getSharedFile,
@@ -97,9 +98,9 @@ import { createMemoryNotices } from './memory-notices.js';
 import { createStartStatus, followStart, CLOSE_STOPPED, CLOSE_FAILED, TOOLS_FAILED } from './session-start.js';
 import { createMakeRoom, mayStop } from './make-room.js';
 import { metrics, serveMetrics } from './metrics.js';
+import { createActivity, noteUse, trackUse, typed } from './activity.js';
 import {
-  initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv,
-} from './releases.js';
+  initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv, anyDeploying } from './releases.js';
 import { idleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer, stripAnsi } from './log-manager.js';
 
@@ -217,10 +218,22 @@ if (auth) {
   // Without it, any origin may call the API (as before).
   app.use(cors());
 }
+app.use(trackUse);
 app.use(express.json({ limit: '50mb' }));
 
 // Serve built frontend
 app.use(express.static(join(__dirname, '../public')));
+
+// Someone is using a page (activity.js; trackUse notes it).
+app.post('/api/active', (req, res) => res.status(204).end());
+
+// The script this Loop's pages load: a page running another one is from before
+// an update (loop-update-notice.js).
+app.get('/api/version', (req, res) => {
+  let page = null;
+  try { page = readFileSync(join(__dirname, '../public/index.html'), 'utf8').match(/<script[^>]+src="([^"]+)"/)?.[1] ?? null; } catch { /* not built */ }
+  res.set('Cache-Control', 'no-store').json({ page });
+});
 
 // API routes
 app.get('/api/projects', async (req, res) => {
@@ -1315,6 +1328,7 @@ async function createSession(projectId, type, repoPath) {
     if (type === 'agent') setAgentBusy(projectId, false);
   };
   if (type === 'agent') session.onOutput = () => noteAgentOutput(projectId);
+  session.onInput = (data) => { if (typed(data)) noteUse(); };
 
   try {
     await session.start();
@@ -1628,7 +1642,27 @@ server.on('error', err => {
     `find the listener with: ss -ltnp 'sport = :${PORT}', then stop it or set PORT in .env.`);
   process.exit(1);
 });
-serveMetrics();
+serveMetrics({
+  activity: createActivity({
+    checks: {
+      agent: anyAgentBusy,
+      build: () => !runtime.buildkitIdle(),
+      app: () => runtime.stacksStarting(),
+      deploy: anyDeploying,
+      start: () => creating.size > 0 || startStatus.anyStarting(),
+      clone: anyCloning,
+    },
+    // An agent Loop has no terminal of (nobody opened it since Loop started)
+    // shows only in its sandbox's API calls.
+    async lastOutput() {
+      const pods = (await runtime.listSessions()).filter(p => p.type === 'agent');
+      return Math.max(0, ...await Promise.all(pods.map(({ projectId }) => {
+        const session = sessions.get(sessionKey(projectId, 'agent'));
+        return session ? session.lastActivity() : lastActivity(projectId);
+      })));
+    },
+  }),
+});
 server.listen(PORT, () => {
   console.log(`Loop server running on port ${PORT}`);
   // Stacks keep running while Loop restarts; pick their state back up.

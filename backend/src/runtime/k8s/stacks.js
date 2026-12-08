@@ -24,6 +24,7 @@ const START_TIMEOUT_MS = 15 * 60_000;
 
 // In-flight `up` per project id: the build (or wait) process to kill on cancel.
 const ups = new Map(); // id -> { proc, cancelled }
+export const stacksStarting = () => ups.size > 0;
 
 class Cancelled extends Error {
   constructor() { super('stack start cancelled'); this.cancelled = true; }

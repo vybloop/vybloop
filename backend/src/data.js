@@ -74,6 +74,7 @@ let config = db.config;
 setStoredPat(config.githubPat);
 
 const projectStatus = {};
+export const anyCloning = () => Object.values(projectStatus).includes('cloning');
 for (const p of projects) {
   projectStatus[p.id] = 'idle';
 }

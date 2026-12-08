@@ -364,7 +364,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_GITHUB_BROKER_TOKEN_FILE` | — | With the broker: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_DOMAINS_URL` | — | Custom domains for releases from this service (see "Releases"). |
 | `LOOP_DOMAINS_TOKEN_FILE` | — | With the domains service: a file whose contents are sent as a bearer token on every call, read each time. |
-| `LOOP_METRICS_PORT` | — | Serve Loop's own metrics (starts, builds, shortages) at `/metrics` on this port (see "Loop's own metrics"). Not related to `LOOP_METRICS_URL`. |
+| `LOOP_METRICS_PORT` | — | Serve Loop's own metrics (starts, builds, shortages) at `/metrics` on this port (see "Loop's own metrics"), and whether it's a good moment to restart at `/activity` (see "A quiet moment to upgrade"). Not related to `LOOP_METRICS_URL`. |
 | `LOOP_METRICS_URL` | — | A Prometheus-compatible query API with Loop's usage series, for the Metrics page (see "Resource history"). |
 | `LOOP_METRICS_TOKEN_FILE` | — | With the metrics API: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_LOGS_URL` | — | A log history service holding the apps' past output, so the Logs page goes back in time (see "Log history"). |
@@ -483,6 +483,12 @@ Two shortages, always told apart: the namespace's **quota** (`quotaShortage()`: 
 For whoever runs Loop, off unless `LOOP_METRICS_PORT` is set: Prometheus's text format at `GET /metrics` on that port, without a login, so let only your scraper reach it. Sandbox starts (`loop_sandbox_starts_total` by kind and outcome, time in all and per step, how long a start in progress has been at its step), stack starts, image builder starts, tools builds, quota refusals, making room, and `loop_internal_errors_total` (failures in Loop's own code that it carried on from).
 
 Labels only take values from the sets in that file, never a project's name or anything a user wrote; counters start at 0 so a first failure shows as an increase. An error that knows why something didn't start carries `cause` (`outcomeOf()`), which tells failures of the app (`build`, `app`, `memory`, `disk`) from Loop's or the cluster's. A new way for a start to end needs an outcome here.
+
+### A quiet moment to upgrade — `backend/src/activity.js`, `loop-update-notice.js`
+
+`GET /activity` on the metrics port answers `{ busy, quietSeconds }`, so whoever runs Loop can restart it when nobody minds. `busy` lists what a restart would break or disturb now (a working agent, a build, a starting stack or sandbox, a deploy, a clone, a change or upload under way); `quietSeconds` is the time since someone used Loop or an agent printed something, at most since Loop started. An open page isn't use: pages report clicks and keys (`POST /api/active`, at most once a minute), and typing in a terminal counts, but not what xterm answers by itself (`typed()`). Something new that a restart would break needs a check there. 503: it can't tell, so don't.
+
+A page that stays open over an upgrade compares its own script with the one Loop serves now (`GET /api/version`) and offers to reload.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 

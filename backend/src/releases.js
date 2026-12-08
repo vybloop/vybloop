@@ -31,6 +31,7 @@ const envPath = id => `/data/${id}/release.env`;
 export const releaseLogKey = id => `${id}#release`;
 
 const deploying = new Map(); // id -> release n
+export const anyDeploying = () => deploying.size > 0;
 let onChange = () => {};
 
 // Called once at startup: changes are reported through `notify(id)`; a deploy
