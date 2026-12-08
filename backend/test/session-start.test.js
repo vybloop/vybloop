@@ -39,7 +39,9 @@ esac
   const file = join(d, 'state');
   return {
     command: ['env', `PATH=${bin}:${process.env.PATH}`, 'sh', '-c', SESSION_SCRIPT, 'loop-session', '', build && 'tag', build && join(d, 'Dockerfile'), build && d, 'img', 'p', join(d, 'manifest'), 'ns', '', file],
-    start: { read: () => readStart(file), output: outputReader(`${file}.out`), done: () => {}, detail: async () => '', failure: async detail => startFailure(detail) },
+    start: { read: () => readStart(file), output: outputReader(`${file}.out`), done: () => {}, detail: async () => '', failure: async detail => startFailure(detail),
+      again: () => { rmSync(file, { force: true }); writeFileSync(`${file}.again`, ''); } },
+    free: () => writeFileSync(join(d, 'create'), ''),
   };
 }
 
@@ -100,6 +102,22 @@ for (const [name, make, skip] of kinds) {
     assert.match(status.message, /28 GiB.*32 GiB.*6 GiB/);
   });
 }
+
+test('no room: once there is, the same session goes on; a replaced one does not', async () => {
+  const s = scenario({ create: QUOTA });
+  const asked = [];
+  const { status, seen } = await run(kinds[0][1](s.command), s.start, { makeRoom: async (resources) => { asked.push(resources); s.free(); return true; } });
+  assert.equal(status.state, 'ready');
+  assert.ok(seen.includes('room'));
+  assert.deepEqual(asked, [[{ resource: 'limits.memory', used: 28 * 2 ** 30, limit: 32 * 2 ** 30, needed: 6 * 2 ** 30 }]]);
+  // Still refused each time: it gives up.
+  const t = scenario({ create: QUOTA });
+  let n = 0;
+  const end = await run(kinds[0][1](t.command), t.start, { makeRoom: async () => { n++; return true; } });
+  assert.equal(end.status.reason, 'quota');
+  assert.equal(end.status.resources, undefined);
+  assert.equal(n, 2);
+});
 
 test('a silent session is ready after a while; a replaced one is dropped', async () => {
   const start = { read: () => ({ step: 'attach', detail: '' }), done() {} };

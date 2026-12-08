@@ -12,7 +12,7 @@ import { boundedName } from './compose.js';
 import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { prepareSandbox } from './sandbox.js';
-import { buildkitAddr } from './buildkit.js';
+import { buildkitAddr, holdBuildkit } from './buildkit.js';
 import { applyPodResources, parseQuantity, quotaShortage, outOfCapacity, CAPACITY_MESSAGE } from './resources.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
 import { TOOLS_FAILED } from '../../session-start.js';
@@ -262,11 +262,20 @@ if [ -z "$phase" ]; then
     exec 9>&-
   fi
   state start
-  if ! err=$(sed "s|__LOOP_SANDBOX_IMAGE__|$img|g" "$manifest" | kubectl create -f - 2>&1 >/dev/null); then
+  until err=$(sed "s|__LOOP_SANDBOX_IMAGE__|$img|g" "$manifest" | kubectl create -f - 2>&1 >/dev/null); do
     printf '%s\\n' "$err"
-    fail "create
+    state failed "create
 $err"
-  fi
+    # Loop may make room and ask for another try; otherwise it ends this.
+    i=0
+    until [ -e "$statefile.again" ]; do
+      i=$((i + 1))
+      [ "$i" -gt 360 ] && exit 1
+      sleep 0.5
+    done
+    rm -f "$statefile.again"
+    state start
+  done
 fi
 if ! kubectl wait --for=condition=Ready "pod/$pod" --timeout=2s >/dev/null 2>&1; then
   state start
@@ -372,12 +381,16 @@ export async function sessionCommand({ projectId, type, repoPath, spec, notice =
   let { tag = '', dockerfile = '', context = '' } = sandbox.build || {};
   let warning = [notice, sandbox.warning].filter(Boolean).join('\n');
   let addr = '';
+  let release = () => {};
   if (tag) {
     // Starts BuildKit if Loop runs it on demand. If it won't start, the
     // session starts on the base image, as after a failed build.
     try {
-      addr = await buildkitAddr({ onStart: () => onStep('builder') });
+      // Until the script is past its build.
+      release = holdBuildkit();
+      addr = await buildkitAddr({ onStart: () => onStep('builder'), projectId, say: () => onStep('room') });
     } catch (err) {
+      release();
       console.error('[sandbox] BuildKit did not start:', err.message);
       onToolsFailed(err.userMessage ?? err.message);
       warning = [warning, TOOLS_FAILED].filter(Boolean).join('\n');
@@ -396,7 +409,8 @@ export async function sessionCommand({ projectId, type, repoPath, spec, notice =
     start: {
       read: () => readStart(stateFile),
       output: outputReader(`${stateFile}.out`),
-      done: () => { for (const end of ['', '.out', '.code']) rmSync(stateFile + end, { force: true }); },
+      again: () => { rmSync(stateFile, { force: true }); writeFileSync(`${stateFile}.again`, ''); },
+      done: () => { release(); for (const end of ['', '.out', '.code', '.again']) rmSync(stateFile + end, { force: true }); },
       async detail() {
         const [pod, events] = await Promise.all([
           getOrNull('pod', name),
@@ -406,6 +420,7 @@ export async function sessionCommand({ projectId, type, repoPath, spec, notice =
         return startDetail(pod, events.filter(e => e.involvedObject?.uid === pod?.metadata?.uid));
       },
       async failure(detail) {
+        release();
         console.error(`[sandbox] ${name} did not start: ${detail.replace(/\n/g, ': ')}`);
         return startFailure(detail, await getOrNull('pod', name).catch(() => null));
       },

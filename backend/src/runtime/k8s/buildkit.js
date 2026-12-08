@@ -17,6 +17,7 @@
 import { readdirSync, readFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { kubectl, getOrNull } from './kubectl.js';
+import { createWithRoom } from './room.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { registryUrl } from './registry.js';
 import { applyPodResources, parseQuantity, outOfCapacity, capacityError, CAPACITY_WAIT } from './resources.js';
@@ -113,11 +114,21 @@ export function buildsRunning(proc = '/proc') {
 let lastUse = Date.now();
 let starting = null;
 
+// Someone is about to build, or between two builds: not idle until the
+// returned function is called.
+const holds = new Set();
+export function holdBuildkit() {
+  const hold = {};
+  holds.add(hold);
+  return () => { holds.delete(hold); };
+}
+export const buildkitIdle = () => !starting && !holds.size && !buildsRunning();
+
 async function deletePod() {
   await kubectl(['delete', 'pod', POD, '--ignore-not-found', '--wait=true'], { timeout: 120_000 });
 }
 
-async function ensurePod(onStart, onWait) {
+async function ensurePod({ onStart, onWait, projectId, say }) {
   const want = buildkitPod();
   let pod = await getOrNull('pod', POD);
   const stale = pod && pod.metadata.annotations?.['loop.spec'] !== want.metadata.annotations['loop.spec'] && !buildsRunning();
@@ -128,9 +139,9 @@ async function ensurePod(onStart, onWait) {
   if (!pod) {
     onStart?.();
     try {
-      await kubectl(['create', '-f', '-'], { input: JSON.stringify(want) });
+      await createWithRoom(want, { projectId, say });
     } catch (err) {
-      if (err.quota) throw Object.assign(new Error(`The image builder couldn't start. ${err.message}`), { quota: true });
+      if (err.quota) throw Object.assign(new Error(`The image builder couldn't start. ${err.message}`), { quota: true, resources: err.resources });
       if (!/AlreadyExists/.test(err.message)) throw err;
     }
   }
@@ -154,11 +165,12 @@ async function ensurePod(onStart, onWait) {
 
 // The address to give buildctl, starting the daemon first if Loop runs it.
 // onStart() is called when a pod is being created (a cold start), onWait(text)
-// when the cluster has no room for it yet.
-export async function buildkitAddr({ onStart, onWait } = {}) {
+// when the cluster has no room for it yet. projectId, say: for making room
+// (room.js).
+export async function buildkitAddr(opts = {}) {
   if (!settings.pod) return settings.addr;
   lastUse = Date.now();
-  starting ??= ensurePod(onStart, onWait).finally(() => { starting = null; });
+  starting ??= ensurePod(opts).finally(() => { starting = null; });
   const addr = await starting;
   lastUse = Date.now();
   return addr;
@@ -184,14 +196,14 @@ export async function checkBuilderMemory(since, { tries = 4, waitMs = 1000 } = {
 
 // Stop it now, for the user. Refused (409) while it's needed.
 export async function stopBuildkit() {
-  if (starting || buildsRunning()) throw Object.assign(new Error('An image is being built. Wait a few minutes and try again.'), { status: 409 });
+  if (!buildkitIdle()) throw Object.assign(new Error('An image is being built. Wait a few minutes and try again.'), { status: 409 });
   await deletePod();
 }
 
 // One check of the idle stop. Exported for tests.
 export async function reapBuildkit({ now = Date.now(), idleMs = settings.idleMinutes * 60_000, running = buildsRunning } = {}) {
   if (starting) return false;
-  if (running()) {
+  if (holds.size || running()) {
     lastUse = now;
     return false;
   }

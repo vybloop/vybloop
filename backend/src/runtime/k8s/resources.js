@@ -99,7 +99,9 @@ export function applyPodResources(spec, kind, defaults = settings()[kind]) {
 // "exceeded quota" from the API server, parsed; null for anything else.
 //   pods "x" is forbidden: exceeded quota: q, requested: requests.cpu=100m,
 //   used: requests.cpu=950m, limited: requests.cpu=1
-// { resource, message }: the first resource that's short, and all of them in words.
+// { resource, message, resources }: the first resource that's short, all of
+// them in words, and as [{ resource, used, limit, needed }] (bytes, millicores
+// or a count).
 const QUOTA_ALIASES = { cpu: 'requests.cpu', memory: 'requests.memory' };
 const bytes = v => (v >= 2 ** 30 ? `${Number((v / 2 ** 30).toFixed(2))} GiB` : `${Math.round(v / 2 ** 20)} MiB`);
 const cores = v => `${Number((v / 1000).toFixed(2))} CPU`;
@@ -122,6 +124,10 @@ export function quotaShortage(text) {
   if (!names.length) return null;
   return {
     resource: names[0],
+    resources: names.map((k) => {
+      const n = q => parseQuantity(q, k.endsWith('cpu')) ?? 0;
+      return { resource: k, used: n(used[k] ?? '0'), limit: n(limited[k]), needed: n(requested[k]) };
+    }),
     message: `You've reached your resource limit: ${names.map(k => quotaPart(k, used[k] ?? '0', limited[k], requested[k])).join('; ')}. `
       + 'Stop something you don\'t need (account menu, "What\'s running"), then try again.',
   };
@@ -143,11 +149,11 @@ export const CAPACITY_WAIT = 'The Loop service is too busy. Waiting for room';
 
 export const capacityError = (before = '') => Object.assign(new Error(before + CAPACITY_MESSAGE), { capacity: true });
 
-// What a pod counts for in a quota: { 'limits.memory': bytes,
+// What a pod counts for in a quota: { pods: 1, 'limits.memory': bytes,
 // 'requests.memory': bytes, 'requests.cpu': millicores }. As Kubernetes counts
 // it: the containers together, or the largest init container if that's more.
 export function podUses(spec) {
-  const out = {};
+  const out = { pods: 1 };
   for (const [field, name] of [['limits', 'memory'], ['requests', 'memory'], ['requests', 'cpu']]) {
     const of = c => parseQuantity(c.resources?.[field]?.[name], name === 'cpu') ?? 0;
     const sidecars = (spec.initContainers || []).filter(c => c.restartPolicy === 'Always');

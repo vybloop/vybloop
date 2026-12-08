@@ -11,12 +11,14 @@ import { kubectl, getOrNull, spawnKubectl } from './kubectl.js';
 import { fillImages, stackPodName, stackService, accessAnnotations, isTranslateError } from './compose.js';
 import { stackPlan } from './stack-plan.js';
 import { capabilities } from './sessions.js';
-import { buildkitAddr, checkBuilderMemory } from './buildkit.js';
+import { buildkitAddr, checkBuilderMemory, holdBuildkit } from './buildkit.js';
+import { askForRoom, createWithRoom } from './room.js';
 import { outOfCapacity, capacityError, CAPACITY_WAIT } from './resources.js';
 import { pushedRepos } from './instance.js';
 
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
 const HEARTBEAT_MS = 20_000;
+const ROOM_MS = 90_000;
 const START_TIMEOUT_MS = 15 * 60_000;
 
 // In-flight `up` per project id: the build (or wait) process to kill on cancel.
@@ -207,21 +209,33 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   for (const w of plan.warnings) buf.add(`[loop] Note: ${w}`);
 
   const built = {};
-  const addr = plan.builds.length
-    ? await buildkitAddr({ onStart: () => buf.add('[loop] Starting BuildKit...'), onWait: text => buf.add(`[loop] ${text}`) })
-    : null;
-  for (const b of plan.builds) {
-    if (entry.cancelled) throw new Cancelled();
-    buf.add(`[loop] Building ${b.service} (${b.context || '.'}/${b.dockerfile})`);
-    try { pushedRepos.add(b.ref); } catch (err) { console.error('[stack] could not record', b.ref, err.message); }
-    const digest = await runBuild(id, entry, addr, buildArgs(b, repoPath, built), buf);
-    built[b.service] = `${b.ref}@${digest}`;
+  // For making room (make-room.js).
+  const say = item => buf.add(`[loop] Making room: stopping ${item.kind === 'buildkit' ? 'the image builder' : `the idle ${item.kind} in ${item.label ?? item.projectId}`}`);
+  async function buildAll() {
+    const addr = plan.builds.length
+      ? await buildkitAddr({ onStart: () => buf.add('[loop] Starting BuildKit...'), onWait: text => buf.add(`[loop] ${text}`), projectId: id, say })
+      : null;
+    for (const b of plan.builds) {
+      if (entry.cancelled) throw new Cancelled();
+      buf.add(`[loop] Building ${b.service} (${b.context || '.'}/${b.dockerfile})`);
+      try { pushedRepos.add(b.ref); } catch (err) { console.error('[stack] could not record', b.ref, err.message); }
+      const digest = await runBuild(id, entry, addr, buildArgs(b, repoPath, built), buf);
+      built[b.service] = `${b.ref}@${digest}`;
+    }
+  }
+  const release = plan.builds.length ? holdBuildkit() : () => {};
+  try {
+    await buildAll();
+  } finally {
+    release();
   }
   if (entry.cancelled) throw new Cancelled();
 
   if (plan.pod.spec.hostNetwork) await syncHostNetworkPolicy();
   // Why it failed, a quota refusal included, is the caller's to log.
-  const findPod = await start(fillImages(plan.pod, built));
+  const findPod = await start(fillImages(plan.pod, built), {
+    projectId: id, say, check: () => { if (entry.cancelled) throw new Cancelled(); },
+  });
   const logsSince = new Date().toISOString();
   await publishPod(plan.pod, access, buf);
 
@@ -229,9 +243,19 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   // heartbeat whenever that takes a while.
   let lastBeat = Date.now();
   let toldFull = false;
+  // A release's pod is made by its Deployment, which is refused in our place
+  // and tries again by itself, some time after there's room.
+  let roomUntil = 0, rooms = 0;
+  const orMakeRoom = async (err) => {
+    if (!err.quota) throw err;
+    if (Date.now() < roomUntil) return null;
+    if (++rooms > 2 || !await askForRoom({ resources: err.resources, projectId: id, say })) throw err;
+    roomUntil = Date.now() + ROOM_MS;
+    return null;
+  };
   while (true) {
     if (entry.cancelled) throw new Cancelled();
-    const p = await findPod();
+    const p = await findPod().catch(orMakeRoom);
     const full = outOfCapacity(p);
     if (full && !toldFull) {
       toldFull = true;
@@ -263,9 +287,9 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
   return logsSince;
 }
 
-async function createPod(pod) {
+async function createPod(pod, room) {
   await deletePod(pod.metadata.name);
-  await kubectl(['create', '-f', '-'], { input: pod });
+  await createWithRoom(pod, room);
   return () => getOrNull('pod', pod.metadata.name);
 }
 

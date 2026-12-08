@@ -95,6 +95,7 @@ import { mergeBuildLines } from './log-merge.js';
 import { createAgentAccess } from './agent-access.js';
 import { createMemoryNotices } from './memory-notices.js';
 import { createStartStatus, followStart, CLOSE_STOPPED, CLOSE_FAILED, TOOLS_FAILED } from './session-start.js';
+import { createMakeRoom, mayStop } from './make-room.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
@@ -1322,6 +1323,7 @@ async function createSession(projectId, type, repoPath) {
     current: () => session.alive && sessions.get(key) === session,
     onStatus: status => startStatus.set(key, status),
     openLog: () => openToolsLog(projectId),
+    makeRoom: resources => makeRoom({ resources, projectId }),
   }).then(async (status) => {
     if (!status || sessions.get(key) !== session) return;
     if (status.state !== 'failed') return startStatus.set(key, status);
@@ -1357,12 +1359,12 @@ async function destroyAllSessions(type) {
 // doesn't match "miner-4:agent".
 // `stopped`: the user stopped them, so their pages mustn't start them again;
 // returns once they're gone, and throws if they can't be removed.
-async function destroyProjectSessions(projectId, type, { stopped = false } = {}) {
+async function destroyProjectSessions(projectId, type, { stopped = false, forRoom = false } = {}) {
   const matches = [...sessions.entries()].filter(([key]) =>
     key.startsWith(`${projectId}:`) && (!type || key.endsWith(`:${type}`)));
   for (const [key, session] of matches) {
     sessions.delete(key);
-    if (stopped) startStatus.set(key, { state: 'stopped' }); else startStatus.forget(key);
+    if (stopped) startStatus.set(key, { state: 'stopped', forRoom }); else startStatus.forget(key);
     if (key.endsWith(':agent')) { setAgentBusy(projectId, false); agentAccess.endSession(projectId); }
     await session.destroy(stopped ? { code: CLOSE_STOPPED, reason: 'stopped' } : {}).catch(() => {});
   }
@@ -1646,6 +1648,49 @@ async function idleCandidates() {
   }
   return out;
 }
+
+// Making room (make-room.js) when the quota refuses something.
+async function activityOf({ kind, projectId }) {
+  const session = sessions.get(sessionKey(projectId, kind));
+  return {
+    kind,
+    busy: kind === 'agent' && isAgentBusy(projectId),
+    attached: session?.clientCount > 0,
+    seen: !!session,
+    last: Math.max(session ? await session.lastActivity() : 0, lastActivity(projectId), loopStartedAt),
+  };
+}
+
+const makeRoom = createMakeRoom({
+  list: () => runtime.listRunning(),
+  async candidates(items) {
+    const idle = [];
+    for (const item of items.filter(i => SANDBOX_TYPES.includes(i.kind))) {
+      const a = await activityOf(item);
+      if (mayStop(a, Date.now())) idle.push({ ...item, label: getProjectLabel(item.projectId), last: a.last });
+    }
+    return [
+      ...items.filter(i => i.kind === 'buildkit' && runtime.buildkitIdle()),
+      ...idle.sort((a, b) => a.last - b.last),
+    ];
+  },
+  async stop(item) {
+    if (item.kind === 'buildkit') {
+      if (!runtime.buildkitIdle()) return false;
+      console.log('[room] stopping the idle image builder');
+      await runtime.stopBuildkit();
+      return true;
+    }
+    // Someone may have come back to it since.
+    const a = await activityOf(item);
+    if (!mayStop(a, Date.now())) return false;
+    console.log(`[room] stopping ${item.projectId}'s ${item.kind}, idle for ${Math.round((Date.now() - a.last) / 60_000)} min`);
+    if (item.kind === 'agent') markAgentResume(item.projectId);
+    await destroyProjectSessions(item.projectId, item.kind, { stopped: true, forRoom: true });
+    return true;
+  },
+});
+runtime.setMakeRoom(makeRoom);
 
 async function reapSandboxes(projectId) {
   // Someone may have connected since the check.

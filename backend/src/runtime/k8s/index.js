@@ -10,7 +10,8 @@ import { releaseUp, releaseDown, releaseState, releasePorts, releaseLogs, setRel
 import * as storage from './storage.js';
 import { KVM_RESOURCE } from './compose.js';
 import { instance } from './instance.js';
-import { startBuildkitReaper, stopBuildkit } from './buildkit.js';
+import { startBuildkitReaper, stopBuildkit, buildkitIdle } from './buildkit.js';
+import { setMakeRoom } from './room.js';
 import { listRunning } from './running.js';
 
 // What the node offers, read once at startup: the KVM device plugin's resource
@@ -56,6 +57,8 @@ export default {
   sessionOutOfMemory,
   listRunning,
   stopBuildkit,
+  buildkitIdle,
+  setMakeRoom,
   describeSandbox,
   // Through the `loop` Service in Loop's namespace (k8s/instance/loop.yaml),
   // unless LOOP_SANDBOX_API_URL says otherwise.

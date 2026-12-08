@@ -14,7 +14,7 @@ import { capabilities } from './sessions.js';
 import { kubectl, getOrNull, listPods, selector } from './kubectl.js';
 import { runStackPod, deletePod, deletePodAndService, podPortsOf, podState, setPodAccess, parseLogLine } from './stacks.js';
 import { TranslateError } from './compose.js';
-import { quotaMessage } from './resources.js';
+import { quotaShortage } from './resources.js';
 
 const ups = new Map(); // id -> { proc, cancelled }
 
@@ -106,8 +106,8 @@ async function startRelease(id, pod) {
     if (pod) return pod;
     const d = await getOrNull('deployment', releasePodName(id));
     const failure = d?.status?.conditions?.find(c => c.type === 'ReplicaFailure' && c.status === 'True');
-    const quota = failure && quotaMessage(failure.message);
-    if (quota) throw Object.assign(new Error(quota), { quota: true });
+    const quota = failure && quotaShortage(failure.message);
+    if (quota) throw Object.assign(new Error(quota.message), { quota: true, resources: quota.resources });
     return null;
   };
 }

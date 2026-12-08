@@ -15,7 +15,7 @@ const INTERNAL = 'Something went wrong. Try again in a few minutes.';
 // original stays in `stderr`).
 function failure(err, code) {
   const quota = quotaShortage(err);
-  return Object.assign(new Error(quota?.message || err.trim() || `kubectl exited with ${code}`), { stderr: err, quota: !!quota, ...(quota ? {} : { userMessage: INTERNAL }) });
+  return Object.assign(new Error(quota?.message || err.trim() || `kubectl exited with ${code}`), { stderr: err, quota: !!quota, ...(quota ? { resources: quota.resources } : { userMessage: INTERNAL }) });
 }
 
 const execFileAsync = promisify(execFile);

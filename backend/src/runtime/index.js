@@ -15,7 +15,8 @@
 //       the user should know once it runs. start: how the command is getting
 //       on (session-start.js): read() -> { step, imageFailed, detail } | null,
 //       detail() -> '' | 'pull' | 'capacity', failure(detail) -> { reason,
-//       resource?, message }, output({ rest }) -> the image build's new lines,
+//       resource?, message, resources? }, again() (after a quota refusal: try
+//       once more), output({ rest }) -> the image build's new lines,
 //       done()
 //   destroySessions({ projectId, type, wait }) — after the PTYs are destroyed, remove
 //       anything that outlives them. Either field may be omitted (= all).
@@ -25,7 +26,9 @@
 //       buildkit, projectId, state, startedAt, uses }], limits: [{ resource,
 //       used, limit }] } — uses: { resource: n }; resources are limits.memory,
 //       requests.memory (bytes) and requests.cpu (millicores)
-//   stopBuildkit() — throws with .status 409 while a build needs it
+//   stopBuildkit() — throws with .status 409 while a build needs it;
+//   buildkitIdle() -> whether none does
+//   setMakeRoom(fn) — asked when the quota refuses a pod (make-room.js)
 //   sessionOutOfMemory(projectId, type) -> { at, limit } if its sandbox was killed
 //       at its memory limit and not replaced yet, else null
 //   describeSandbox(repoPath) -> { image, built, layers, error, warnings }

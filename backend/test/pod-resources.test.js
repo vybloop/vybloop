@@ -68,6 +68,7 @@ test('quota refusals, said plainly', () => {
   const refusal = (req, used, lim) => `Error from server (Forbidden): error when creating "STDIN": pods "sbx-agent-demo" is forbidden: exceeded quota: tenant, requested: ${req}, used: ${used}, limited: ${lim}`;
   const mem = quotaShortage(refusal('limits.memory=4Gi', 'limits.memory=30Gi', 'limits.memory=32Gi'));
   assert.equal(mem.resource, 'limits.memory');
+  assert.deepEqual(mem.resources, [{ resource: 'limits.memory', used: 30 * 2 ** 30, limit: 32 * 2 ** 30, needed: 4 * 2 ** 30 }]);
   assert.equal(mem.message, "You've reached your resource limit: 30 GiB of your 32 GiB memory allocation is in use, and this needs 4 GiB. Stop something you don't need (account menu, \"What's running\"), then try again.");
   const two = quotaShortage(refusal('requests.cpu=100m,requests.memory=256Mi', 'requests.cpu=950m,requests.memory=2Gi', 'requests.cpu=1,requests.memory=2Gi'));
   assert.match(two.message, /0\.95 CPU of the 1 CPU set aside for you is taken, and this needs 0\.1 CPU; 2 GiB of the 2 GiB of memory set aside/);
@@ -90,7 +91,7 @@ test('no room in the cluster is told apart from other reasons a pod waits', () =
 test('what a pod counts for: its containers, or a larger init container', () => {
   const c = (mem, cpu) => ({ resources: { limits: { memory: mem }, requests: { memory: '128Mi', cpu } } });
   assert.deepEqual(podUses({ containers: [c('3Gi', '200m')], initContainers: [c('4Gi', '50m')] }),
-    { 'limits.memory': 4096 * MiB, 'requests.memory': 128 * MiB, 'requests.cpu': 200 });
+    { pods: 1, 'limits.memory': 4096 * MiB, 'requests.memory': 128 * MiB, 'requests.cpu': 200 });
   assert.equal(podUses({ containers: [c('1Gi', '1'), c('1Gi', '1')] })['limits.memory'], 2048 * MiB);
   assert.equal(podUses({ containers: [{}] })['limits.memory'], 0);
 });

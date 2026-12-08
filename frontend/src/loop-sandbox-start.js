@@ -16,6 +16,7 @@ const STEPS = {
   builder: 'Starting the image builder',
   build: 'Building tools',
   wait: 'Waiting for the previous sandbox to stop',
+  room: 'Making room',
   start: 'Starting the sandbox',
 };
 const NOTES = {
@@ -32,7 +33,9 @@ const DETAILS = {
 export function nextStart(prev, status) {
   if (status.state !== 'starting') return status;
   const before = prev?.state === 'starting' ? prev : { steps: [] };
-  // Back at a step already done: a start from the beginning.
+  // Back at a step already done: a start from the beginning. Making room comes
+  // before the start it's for.
+  if (status.step === 'room') return { ...status, steps: [...before.steps.filter(s => s !== 'start' && s !== 'room'), 'room'] };
   const i = before.steps.indexOf(status.step);
   const steps = i === -1 ? [...before.steps, status.step] : before.steps.slice(0, i + 1);
   return { ...status, steps };
@@ -127,7 +130,7 @@ class LoopSandboxStart extends LitElement {
     if (s.state === 'stopped') {
       return html`<div class="box" role="status">
         <h2>${this._title}</h2>
-        <p>${this.kind === 'shell' ? 'Your files are saved.' : 'Your files and conversation are saved.'}</p>
+        <p>${s.forRoom ? 'It was idle, and something else needed the room. ' : ''}${this.kind === 'shell' ? 'Your files are saved.' : 'Your files and conversation are saved.'}</p>
         <div class="actions"><button class="main" @click=${() => this._send('retry')}>${this.kind === 'shell' ? 'Start the shell' : 'Start the agent'}</button></div>
       </div>`;
     }
