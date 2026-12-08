@@ -107,6 +107,7 @@ class LoopProjectScreen extends LitElement {
     _release: { state: true },
     _files: { state: true },
     _running: { state: true },
+    _agentBusy: { state: true },
     _stopping: { state: true },
     _commitMsg: { state: true },
     _activeTab: { state: true },
@@ -1796,7 +1797,7 @@ class LoopProjectScreen extends LitElement {
     this._panelMenu = null;   // null | { x, y } — the changes panel "..." menu
     this._workstreams = [];   // [{ id, workstream, branch, status }] — default first
     this._agentDoneUnseen = false; // agent finished while the tab was hidden
-    this._agentBusy = false;       // agent is mid-turn (spinner in the title)
+    this._agentBusy = null;        // agent is mid-turn (spinner in the title); null: not known yet
     this._spinnerFrame = 0;
     this._spinnerTimer = null;
     this._wsMenuOpen = false;
@@ -1904,7 +1905,7 @@ class LoopProjectScreen extends LitElement {
       else if (!this._termWs || switched) this._connectWs();
       if (switched) {
         this._agentDoneUnseen = false;
-        this._setAgentBusy(false); // the new project's SSE snapshot re-sends it
+        this._setAgentBusy(null); // the new project's SSE snapshot re-sends it
       }
       this._updateTitle();
     }
@@ -2038,7 +2039,7 @@ class LoopProjectScreen extends LitElement {
     document.removeEventListener('click', this._onMenuOutside);
     if (this._visibilityHandler) document.removeEventListener('visibilitychange', this._visibilityHandler);
     this._agentDoneUnseen = false;
-    this._setAgentBusy(false);
+    this._setAgentBusy(null);
     document.title = 'Loop';
     if (this._searchKeyHandler) window.removeEventListener('keydown', this._searchKeyHandler);
     this._sse?.close();
@@ -3704,11 +3705,12 @@ class LoopProjectScreen extends LitElement {
     return this._running && !this._stopping && !this._buildError && !!this._appPort;
   }
 
-  // The new-user pointer Dev's controls have now, if any.
+  // The new-user pointer Dev's controls have now, if any. Run's waits until the
+  // agent has stopped working: the compose file often comes before the rest.
   get _tip() {
     if (!this.project?.hasCompose) return '';
     if (this._appReady) return this.tips?.includes('open') ? 'open' : '';
-    return !this._running && !this._stopping && !this._buildError && this.tips?.includes('run') ? 'run' : '';
+    return this._agentBusy === false && !this._running && !this._stopping && !this._buildError && this.tips?.includes('run') ? 'run' : '';
   }
 
   // Dev and the release. Dev's state opens the app when it's up (then it's green),
