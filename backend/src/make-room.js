@@ -59,7 +59,9 @@ export function choose(candidates, short) {
 //   stop(item)        async: false if it's no longer idle; resolves once gone
 // say(item) is called before each stop. One at a time: two starts at once
 // mustn't both count on the same room.
-export function createMakeRoom({ list, candidates, stop, waitMs = 20_000, pollMs = 500 }) {
+// onRefused(resource), onStop(kind), onEnd('made' | 'not_enough' | 'error'): for
+// the metrics.
+export function createMakeRoom({ list, candidates, stop, onRefused = () => {}, onStop = () => {}, onEnd = () => {}, waitMs = 20_000, pollMs = 500 }) {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   async function make({ resources = [], projectId = null, say = () => {} }) {
@@ -72,7 +74,7 @@ export function createMakeRoom({ list, candidates, stop, waitMs = 20_000, pollMs
       let all = true;
       for (const item of chosen) {
         say(item);
-        if (!await stop(item)) all = false;
+        if (await stop(item)) onStop(item.kind); else all = false;
       }
       if (!all) continue; // someone came back to one: look again
       // The quota's count follows the pods a moment later.
@@ -91,7 +93,9 @@ export function createMakeRoom({ list, candidates, stop, waitMs = 20_000, pollMs
 
   let last = Promise.resolve();
   return (request) => {
-    const run = last.then(() => make(request)).catch((err) => {
+    for (const r of request.resources ?? []) onRefused(r.resource);
+    const run = last.then(() => make(request)).then((ok) => { onEnd(ok ? 'made' : 'not_enough'); return ok; }).catch((err) => {
+      onEnd('error');
       console.error('[room] making room failed:', err.message);
       return false;
     });

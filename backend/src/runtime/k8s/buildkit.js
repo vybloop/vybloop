@@ -18,6 +18,7 @@ import { readdirSync, readFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { kubectl, getOrNull } from './kubectl.js';
 import { createWithRoom } from './room.js';
+import { metrics, outcomeOf } from '../../metrics.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { registryUrl } from './registry.js';
 import { applyPodResources, parseQuantity, outOfCapacity, capacityError, CAPACITY_WAIT } from './resources.js';
@@ -128,7 +129,20 @@ async function deletePod() {
   await kubectl(['delete', 'pod', POD, '--ignore-not-found', '--wait=true'], { timeout: 120_000 });
 }
 
-async function ensurePod({ onStart, onWait, projectId, say }) {
+async function ensurePod(opts) {
+  const begun = Date.now();
+  let cold = false;
+  try {
+    const addr = await startPod({ ...opts, onStart: () => { cold = true; opts.onStart?.(); } });
+    if (cold) metrics.builderStart('ok', (Date.now() - begun) / 1000);
+    return addr;
+  } catch (err) {
+    metrics.builderStart(outcomeOf(err));
+    throw err;
+  }
+}
+
+async function startPod({ onStart, onWait, projectId, say }) {
   const want = buildkitPod();
   let pod = await getOrNull('pod', POD);
   const stale = pod && pod.metadata.annotations?.['loop.spec'] !== want.metadata.annotations['loop.spec'] && !buildsRunning();
@@ -156,7 +170,7 @@ async function ensurePod({ onStart, onWait, projectId, say }) {
     const full = outOfCapacity(pod);
     if (full && !told) { told = true; onWait?.(`${CAPACITY_WAIT} for the image builder...`); }
     if (Date.now() > until) {
-      throw full ? capacityError('The image builder couldn\'t start. ') : new Error('The image builder didn\'t start in 5 minutes. Try again.');
+      throw full ? capacityError('The image builder couldn\'t start. ') : Object.assign(new Error('The image builder didn\'t start in 5 minutes. Try again.'), { cause: 'timeout' });
     }
   }
   if (!pod?.status?.podIP) throw new Error('BuildKit started, but its pod has no address');

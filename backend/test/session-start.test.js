@@ -68,7 +68,7 @@ for (const [name, make, skip] of kinds) {
     const s = scenario({ attach: 'sleep 1; echo hello; sleep 5' });
     const t = Date.now();
     const { status, seen } = await run(make(s.command), s.start, { warning: 'w' });
-    assert.deepEqual(status, { state: 'ready', warning: 'w', toolsFailed: false });
+    assert.deepEqual(status, { state: 'ready', warning: 'w', toolsFailed: false, attached: false });
     assert.equal(seen.at(-1), 'open');
     assert.ok(Date.now() - t >= 1000, 'not while the screen was empty');
   });
@@ -85,9 +85,11 @@ for (const [name, make, skip] of kinds) {
       const s = scenario({ build: `echo 'step é' >&2; sleep 0.3; printf last; exit ${code}` });
       const lines = [];
       let closed = 0;
-      const { status, seen } = await run(make(s.command), s.start, { openLog: () => ({ add: l => lines.push(l), close: () => { closed++; } }) });
+      const built = [];
+      const { status, seen } = await run(make(s.command), s.start, { openLog: () => ({ add: l => lines.push(l), close: () => { closed++; } }), onBuilt: ok => built.push(ok) });
       assert.ok(seen.includes('build'));
-      assert.deepEqual(status, { state: 'ready', warning: code ? TOOLS_FAILED : '', toolsFailed: !!code });
+      assert.deepEqual(status, { state: 'ready', warning: code ? TOOLS_FAILED : '', toolsFailed: !!code, attached: false });
+      assert.deepEqual(built, [!code]);
       assert.deepEqual(lines, ['step é', 'last', code ? `[loop] ${TOOLS_FAILED}` : '[loop] The project tools are built.']);
       assert.equal(closed, 1);
     }
@@ -130,6 +132,7 @@ test('why a sandbox did not start never shows the cluster\'s own words', () => {
   const full = { status: { conditions: [{ type: 'PodScheduled', status: 'False', reason: 'Unschedulable', message: '0/3 nodes are available: 3 Insufficient cpu.' }] } };
   assert.equal(startFailure('timeout', full).reason, 'capacity');
   assert.equal(startFailure('timeout').reason, 'error');
+  assert.deepEqual(['timeout', 'gone', 'create\nx'].map(d => startFailure(d).cause), ['timeout', 'gone', 'error']);
   const other = startFailure('create\nError from server: admission webhook "x" denied');
   assert.equal(other.reason, 'error');
   assert.doesNotMatch(other.message, /webhook|server/);

@@ -85,3 +85,19 @@ test('a failure to look is no room, not an error', async () => {
   assert.equal(await make({ resources: need(1) }), false);
   assert.equal(await make({ resources: [] }), false);
 });
+
+test('what happened is reported, for the metrics', async () => {
+  const seen = [];
+  const report = { onRefused: r => seen.push(r), onStop: k => seen.push(`stop ${k}`), onEnd: o => seen.push(o) };
+  let used = 32;
+  const a = item('agent', 'a', 16);
+  const make = createMakeRoom({
+    pollMs: 1, ...report, candidates: async l => l,
+    list: async () => ({ items: used > 16 ? [a] : [], limits: [{ resource: M, used, limit: 32 }] }),
+    stop: async () => { used -= 16; return true; },
+  });
+  await make({ resources: need(6) });
+  await make({ resources: need(60) });
+  await createMakeRoom({ ...report, list: async () => { throw new Error('down'); } })({ resources: need(1) });
+  assert.deepEqual(seen, [M, 'stop agent', 'made', M, 'not_enough', M, 'error']);
+});

@@ -96,6 +96,7 @@ import { createAgentAccess } from './agent-access.js';
 import { createMemoryNotices } from './memory-notices.js';
 import { createStartStatus, followStart, CLOSE_STOPPED, CLOSE_FAILED, TOOLS_FAILED } from './session-start.js';
 import { createMakeRoom, mayStop } from './make-room.js';
+import { metrics, serveMetrics } from './metrics.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv,
 } from './releases.js';
@@ -1243,12 +1244,17 @@ function openToolsLog(projectId) {
 async function createSession(projectId, type, repoPath) {
   const key = sessionKey(projectId, type);
   if (!SANDBOX_TYPES.includes(type)) return null;
-  const step = name => startStatus.set(key, { state: 'starting', step: name, detail: '' });
+  const counted = metrics.sandboxStart(type);
+  const step = (name) => {
+    counted.step(name);
+    startStatus.set(key, { state: 'starting', step: name, detail: '' });
+  };
   step('prepare');
   let resume = null;
   // Why it failed, to the pages. The conversation to resume is kept for the
   // next try.
-  const failed = (status) => {
+  const failed = ({ cause, ...status }) => {
+    counted.end(cause ?? status.reason);
     if (resume) markAgentResume(projectId);
     startStatus.set(key, { state: 'failed', ...status });
     return null;
@@ -1276,6 +1282,7 @@ async function createSession(projectId, type, repoPath) {
     ({ command, image, warning, start } = await runtime.sessionCommand({
       projectId, type, repoPath, spec, onStep: step,
       onToolsFailed: (why) => {
+        metrics.toolsBuild('no_builder');
         const log = openToolsLog(projectId);
         log.add(`[loop] ${why}`);
         log.add(`[loop] ${TOOLS_FAILED}`);
@@ -1303,6 +1310,7 @@ async function createSession(projectId, type, repoPath) {
   session.onExit = () => {
     if (sessions.get(key) !== session) return;
     sessions.delete(key);
+    counted.end('ended'); // unless it was ready
     startStatus.forget(key);
     if (type === 'agent') setAgentBusy(projectId, false);
   };
@@ -1321,18 +1329,25 @@ async function createSession(projectId, type, repoPath) {
     start, warning,
     hasContent: () => session.hasContent(),
     current: () => session.alive && sessions.get(key) === session,
-    onStatus: status => startStatus.set(key, status),
+    onStatus: (status) => { counted.step(status.step); startStatus.set(key, status); },
+    onBuilt: ok => metrics.toolsBuild(ok ? 'ok' : 'failed'),
     openLog: () => openToolsLog(projectId),
     makeRoom: resources => makeRoom({ resources, projectId }),
-  }).then(async (status) => {
-    if (!status || sessions.get(key) !== session) return;
-    if (status.state !== 'failed') return startStatus.set(key, status);
+  }).then(async (end) => {
+    if (!end || sessions.get(key) !== session) return counted.end('cancelled');
+    const { attached, ...status } = end;
+    if (status.state !== 'failed') {
+      counted.end(attached ? 'attached' : 'ready');
+      return startStatus.set(key, status);
+    }
     const { state, ...why } = status;
     failed(why);
     sessions.delete(key);
     await session.destroy({ code: CLOSE_FAILED, reason: 'sandbox did not start' });
   }).catch((err) => {
     console.error(`[sandbox] following ${key}:`, err.message);
+    metrics.internalError('start');
+    counted.end('error');
     // Better an uncovered terminal than one hidden for good.
     if (sessions.get(key) === session) startStatus.set(key, { state: 'ready', warning: '' });
   });
@@ -1613,6 +1628,7 @@ server.on('error', err => {
     `find the listener with: ss -ltnp 'sport = :${PORT}', then stop it or set PORT in .env.`);
   process.exit(1);
 });
+serveMetrics();
 server.listen(PORT, () => {
   console.log(`Loop server running on port ${PORT}`);
   // Stacks keep running while Loop restarts; pick their state back up.
@@ -1662,6 +1678,9 @@ async function activityOf({ kind, projectId }) {
 }
 
 const makeRoom = createMakeRoom({
+  onRefused: metrics.quotaRefused,
+  onStop: metrics.roomStop,
+  onEnd: (outcome) => { metrics.room(outcome); if (outcome === 'error') metrics.internalError('room'); },
   list: () => runtime.listRunning(),
   async candidates(items) {
     const idle = [];

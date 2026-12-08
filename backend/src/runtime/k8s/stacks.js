@@ -15,6 +15,7 @@ import { buildkitAddr, checkBuilderMemory, holdBuildkit } from './buildkit.js';
 import { askForRoom, createWithRoom } from './room.js';
 import { outOfCapacity, capacityError, CAPACITY_WAIT } from './resources.js';
 import { pushedRepos } from './instance.js';
+import { metrics, outcomeOf } from '../../metrics.js';
 
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
 const HEARTBEAT_MS = 20_000;
@@ -77,13 +78,16 @@ export function noteBuildLine(seen, line) {
   if (/no space left on device/i.test(line)) seen.disk = true;
 }
 
+// cause: metrics.js
+const because = (cause, message) => Object.assign(new Error(message), { cause });
+
 export function buildError({ code, signal, seen = {}, oom = null }) {
   if (oom) {
     const limit = oom.limit ? ` (its limit is ${Number((oom.limit / 2 ** 30).toFixed(1))} GiB)` : '';
-    return new Error(`The image builder ran out of memory${limit}. Reduce the size of the build process and try again.`);
+    return because('memory', `The image builder ran out of memory${limit}. Reduce the size of the build process and try again.`);
   }
-  if (seen.disk) return new Error('The build ran out of disk space. Delete volumes or projects you don\'t need, then try again.');
-  return new Error(signal ? `The build was killed by ${signal}` : `The build failed (exit code ${code}); the output above says why`);
+  if (seen.disk) return because('disk', 'The build ran out of disk space. Delete volumes or projects you don\'t need, then try again.');
+  return because('build', signal ? `The build was killed by ${signal}` : `The build failed (exit code ${code}); the output above says why`);
 }
 
 function buildArgs(build, repoPath, built) {
@@ -205,7 +209,20 @@ export async function stackUp(id, repoPath, buf) {
 // containers. `entry` ({ proc, cancelled }) lets a caller cancel it. The pod
 // is created as a bare Pod unless `start` makes it some other way: it gets the
 // pod (images filled in) and resolves to a function that finds the new pod.
-export async function runStackPod({ id, plan, repoPath, entry, buf, started = Date.now(), access, start = createPod }) {
+export async function runStackPod(opts) {
+  const kind = opts.start ? 'release' : 'dev';
+  const begun = Date.now();
+  try {
+    const out = await startStackPod(opts);
+    metrics.stackStart(kind, 'ok', (Date.now() - begun) / 1000);
+    return out;
+  } catch (err) {
+    metrics.stackStart(kind, outcomeOf(err));
+    throw err;
+  }
+}
+
+async function startStackPod({ id, plan, repoPath, entry, buf, started = Date.now(), access, start = createPod }) {
   for (const w of plan.warnings) buf.add(`[loop] Note: ${w}`);
 
   const built = {};
@@ -268,12 +285,12 @@ export async function runStackPod({ id, plan, repoPath, entry, buf, started = Da
     if (p?.status?.phase === 'Failed' || initFailed || stuck) {
       buf.add(`[loop] The stack failed to start after ${secs(Date.now() - started)}:`);
       await logPodState(findPod, buf);
-      throw full ? capacityError() : new Error('a container didn\'t start; its state is above');
+      throw full ? capacityError() : because('app', 'a container didn\'t start; its state is above');
     }
     if (statuses.length && statuses.every(s => s.state?.running || s.state?.terminated)) break;
     if (Date.now() - started > START_TIMEOUT_MS) {
       await logPodState(findPod, buf);
-      throw full ? capacityError() : new Error('it didn\'t start in time; its state is above');
+      throw full ? capacityError() : because('timeout', 'it didn\'t start in time; its state is above');
     }
     if (Date.now() - lastBeat > HEARTBEAT_MS) {
       lastBeat = Date.now();

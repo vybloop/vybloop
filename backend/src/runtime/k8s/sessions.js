@@ -339,7 +339,8 @@ export function outputReader(file) {
   };
 }
 
-// Why a sandbox didn't start, for the user: { reason, resource?, message }.
+// Why a sandbox didn't start, for the user: { reason, resource?, message }, and
+// for the metrics `cause`: gone, timeout or error.
 export function startFailure(detail, pod = null) {
   const [what, ...rest] = detail.split('\n');
   const quota = what === 'create' && quotaShortage(rest.join('\n'));
@@ -347,7 +348,7 @@ export function startFailure(detail, pod = null) {
   if (outOfCapacity(pod)) return { reason: 'capacity', message: CAPACITY_MESSAGE };
   const message = { gone: 'The sandbox was stopped while it was starting.', timeout: 'The sandbox didn\'t start in 10 minutes.' }[what]
     ?? 'Loop couldn\'t create the sandbox. Try again in a few minutes.';
-  return { reason: 'error', message };
+  return { reason: 'error', message, cause: ['gone', 'timeout'].includes(what) ? what : 'error' };
 }
 
 // What a starting sandbox is waiting for: 'capacity' (a server with room),

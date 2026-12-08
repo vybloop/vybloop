@@ -52,16 +52,18 @@ export function createStartStatus() {
 }
 
 // Follow a session from its first step until it's ready or has failed; resolves
-// to that status, or null if the session ended or was replaced meanwhile.
+// to that status (and, for the metrics, `cause` of a failure and whether it was
+// `attached` to a sandbox already running), or null if the session ended or was replaced meanwhile.
 //   start       the runtime's ({ read, detail, failure, done })
 //   hasContent  async: whether the session itself has drawn something
 //   current     whether it's still the session to follow
 //   makeRoom    async (resources): whether there's room now for what the quota
 //               refused
+//   onBuilt     (ok): the project's tools were built, or not
 //   openLog     -> { add(line), close() }: where the tools' build output goes
 // A session that stays silent (a CLI that prints nothing) is ready after quietMs.
-export async function followStart({ start, hasContent, current, onStatus, openLog, makeRoom = async () => false, warning = '', pollMs = 250, detailMs = 2000, quietMs = 30_000 }) {
-  let opened = 0, detail = '', askedAt = 0, log = null, rooms = 0;
+export async function followStart({ start, hasContent, current, onStatus, openLog, onBuilt = () => {}, makeRoom = async () => false, warning = '', pollMs = 250, detailMs = 2000, quietMs = 30_000 }) {
+  let opened = 0, detail = '', askedAt = 0, log = null, rooms = 0, built = false, building = false;
   const copy = (rest = false) => {
     for (const line of start.output?.({ rest }) ?? []) {
       log ??= openLog?.() ?? { add() {}, close() {} };
@@ -81,8 +83,9 @@ export async function followStart({ start, hasContent, current, onStatus, openLo
       if (!current()) return null;
       const s = start.read();
       if (!s) continue;
-      if (s.step === 'build') copy();
-      else endLog(s.imageFailed ? `[loop] ${TOOLS_FAILED}` : '[loop] The project tools are built.');
+      if (s.step === 'build') { building = true; copy(); }
+      else if (!built && (building || s.imageFailed)) { built = true; onBuilt(!s.imageFailed); }
+      if (s.step !== 'build') endLog(s.imageFailed ? `[loop] ${TOOLS_FAILED}` : '[loop] The project tools are built.');
       if (s.step === 'failed') {
         const { resources, ...why } = await start.failure(s.detail);
         if (why.reason === 'quota' && rooms++ < MAX_ROOMS) {
@@ -95,7 +98,7 @@ export async function followStart({ start, hasContent, current, onStatus, openLo
         opened ||= Date.now();
         if (s.detail === 'again' || await hasContent() || Date.now() - opened > quietMs) {
           const text = [warning, s.imageFailed ? TOOLS_FAILED : ''].filter(Boolean).join(' ');
-          return current() ? { state: 'ready', warning: text, toolsFailed: text.includes(TOOLS_FAILED) } : null;
+          return current() ? { state: 'ready', warning: text, toolsFailed: text.includes(TOOLS_FAILED), attached: s.detail === 'again' } : null;
         }
         onStatus({ state: 'starting', step: 'open', detail: '' });
         continue;

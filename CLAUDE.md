@@ -364,6 +364,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_GITHUB_BROKER_TOKEN_FILE` | — | With the broker: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_DOMAINS_URL` | — | Custom domains for releases from this service (see "Releases"). |
 | `LOOP_DOMAINS_TOKEN_FILE` | — | With the domains service: a file whose contents are sent as a bearer token on every call, read each time. |
+| `LOOP_METRICS_PORT` | — | Serve Loop's own metrics (starts, builds, shortages) at `/metrics` on this port (see "Loop's own metrics"). Not related to `LOOP_METRICS_URL`. |
 | `LOOP_METRICS_URL` | — | A Prometheus-compatible query API with Loop's usage series, for the Metrics page (see "Resource history"). |
 | `LOOP_METRICS_TOKEN_FILE` | — | With the metrics API: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_LOGS_URL` | — | A log history service holding the apps' past output, so the Logs page goes back in time (see "Log history"). |
@@ -476,6 +477,12 @@ Two shortages, always told apart: the namespace's **quota** (`quotaShortage()`: 
 **Making room** (`make-room.js`): when the quota refuses a sandbox, a dev stack, a release or the BuildKit pod, Loop stops as little as will do and tries again: first the BuildKit pod if nothing is being built (`buildkitIdle()`; whoever is about to build holds it with `holdBuildkit()`), then the agents and shells quiet the longest, for at least 5 minutes (30 for one Loop has no terminal of, after a restart). An agent goes even with a page open on it, but not while it's working; a shell only with no page open. Dev stacks, releases and the starting project's own sandboxes are never stopped, and nothing is if all of it together wouldn't be enough. A process an idle agent left in the background is lost. The stopped agent's page says why and waits for Start, which resumes the conversation. Pods Loop creates go through `createWithRoom()` (`runtime/k8s/room.js`); a sandbox's PTY script waits for `<state file>.again`; a release's Deployment retries by itself. It's on whenever there's a quota, whatever `LOOP_SANDBOX_IDLE_MINUTES` is, and only for a quota: stopping things here needn't help a full cluster.
 
 **What's running** (`loop-running-dialog.js`: the account menu, and a sandbox with no room to start) lists every agent, shell, dev stack, release and the BuildKit pod (`GET /api/running`) with what each counts for in the quota, and stops one (`POST /api/running/stop { kind, projectId }`, which answers once its pod is gone). An agent stopped there resumes its conversation, as after idle reaping. Without a quota, or without access to `resourcequotas`, the list has no amounts.
+
+### Loop's own metrics — `backend/src/metrics.js`
+
+For whoever runs Loop, off unless `LOOP_METRICS_PORT` is set: Prometheus's text format at `GET /metrics` on that port, without a login, so let only your scraper reach it. Sandbox starts (`loop_sandbox_starts_total` by kind and outcome, time in all and per step, how long a start in progress has been at its step), stack starts, image builder starts, tools builds, quota refusals, making room, and `loop_internal_errors_total` (failures in Loop's own code that it carried on from).
+
+Labels only take values from the sets in that file, never a project's name or anything a user wrote; counters start at 0 so a first failure shows as an increase. An error that knows why something didn't start carries `cause` (`outcomeOf()`), which tells failures of the app (`build`, `app`, `memory`, `disk`) from Loop's or the cluster's. A new way for a start to end needs an outcome here.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 
