@@ -1,7 +1,7 @@
 import './setup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findIdle, idleMinutes, noteActivity, lastActivity, forgetActivity } from '../src/idle-reaper.js';
+import { findIdle, idleMinutes, attachedIdleMinutes, noteActivity, lastActivity, forgetActivity } from '../src/idle-reaper.js';
 
 const MIN = 60_000;
 
@@ -10,6 +10,8 @@ test('idle minutes: off unless set to a positive number', () => {
   assert.equal(idleMinutes({ LOOP_SANDBOX_IDLE_MINUTES: '0' }), 0);
   assert.equal(idleMinutes({ LOOP_SANDBOX_IDLE_MINUTES: 'soon' }), 0);
   assert.equal(idleMinutes({ LOOP_SANDBOX_IDLE_MINUTES: '30' }), 30);
+  assert.equal(attachedIdleMinutes({}), 0);
+  assert.equal(attachedIdleMinutes({ LOOP_SANDBOX_ATTACHED_IDLE_MINUTES: '120' }), 120);
 });
 
 test('a project is reaped only when every session is detached and quiet', () => {
@@ -27,7 +29,21 @@ test('a project is reaped only when every session is detached and quiet', () => 
     // not quite long enough
     { projectId: 'd', attached: false, lastActivity: now - 29 * MIN },
   ], { now, idleMs });
-  assert.deepEqual(idle, ['a']);
+  assert.deepEqual(idle, [{ projectId: 'a', attached: false }]);
+});
+
+test('with a page open, the longer limit applies, and only when it is set', () => {
+  const now = 1000 * MIN;
+  const sessions = [
+    { projectId: 'open-quiet', attached: true, lastActivity: now - 121 * MIN },
+    { projectId: 'open-recent', attached: true, lastActivity: now - 90 * MIN },
+    { projectId: 'closed', attached: false, lastActivity: now - 31 * MIN },
+  ];
+  assert.deepEqual(findIdle(sessions, { now, idleMs: 30 * MIN }), [{ projectId: 'closed', attached: false }]);
+  assert.deepEqual(findIdle(sessions, { now, idleMs: 30 * MIN, attachedIdleMs: 120 * MIN }),
+    [{ projectId: 'open-quiet', attached: true }, { projectId: 'closed', attached: false }]);
+  // Only the open-page limit set: closed pages are left to it alone.
+  assert.deepEqual(findIdle(sessions, { now, idleMs: 0, attachedIdleMs: 120 * MIN }), [{ projectId: 'open-quiet', attached: true }]);
 });
 
 test('activity only moves forward', () => {

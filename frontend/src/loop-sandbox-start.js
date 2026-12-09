@@ -130,7 +130,7 @@ class LoopSandboxStart extends LitElement {
     if (s.state === 'stopped') {
       return html`<div class="box" role="status">
         <h2>${this._title}</h2>
-        <p>${s.forRoom ? 'It was idle, and something else needed the room. ' : ''}${this.kind === 'shell' ? 'Your files are saved.' : 'Your files and conversation are saved.'}</p>
+        <p>${s.forRoom ? 'It was idle, and something else needed the room. ' : s.idle ? 'Nothing happened in it for a long time, so Loop stopped it to free its memory. ' : ''}${this.kind === 'shell' ? 'Your files are saved.' : 'Your files and conversation are saved.'}</p>
         <div class="actions"><button class="main" @click=${() => this._send('retry')}>${this.kind === 'shell' ? 'Start the shell' : 'Start the agent'}</button></div>
       </div>`;
     }

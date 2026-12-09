@@ -101,7 +101,7 @@ import { metrics, serveMetrics } from './metrics.js';
 import { createActivity, noteUse, trackUse, typed } from './activity.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv, anyDeploying } from './releases.js';
-import { idleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
+import { idleMinutes, attachedIdleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer, stripAnsi } from './log-manager.js';
 
 // Publish a project's port mappings to connected clients. Starting a stack
@@ -1388,12 +1388,12 @@ async function destroyAllSessions(type) {
 // doesn't match "miner-4:agent".
 // `stopped`: the user stopped them, so their pages mustn't start them again;
 // returns once they're gone, and throws if they can't be removed.
-async function destroyProjectSessions(projectId, type, { stopped = false, forRoom = false } = {}) {
+async function destroyProjectSessions(projectId, type, { stopped = false, forRoom = false, idle = false } = {}) {
   const matches = [...sessions.entries()].filter(([key]) =>
     key.startsWith(`${projectId}:`) && (!type || key.endsWith(`:${type}`)));
   for (const [key, session] of matches) {
     sessions.delete(key);
-    if (stopped) startStatus.set(key, { state: 'stopped', forRoom }); else startStatus.forget(key);
+    if (stopped) startStatus.set(key, { state: 'stopped', forRoom, idle }); else startStatus.forget(key);
     if (key.endsWith(':agent')) { setAgentBusy(projectId, false); agentAccess.endSession(projectId); }
     await session.destroy(stopped ? { code: CLOSE_STOPPED, reason: 'stopped' } : {}).catch(() => {});
   }
@@ -1668,8 +1668,8 @@ server.listen(PORT, () => {
   // Stacks keep running while Loop restarts; pick their state back up.
   restoreComposeStates().catch(console.error);
   getProjects().then(ps => initReleases({ projectIds: ps.map(p => p.id), notify: notifyRelease })).catch(console.error);
-  if (idleMinutes()) {
-    startIdleReaper({ minutes: idleMinutes(), candidates: idleCandidates, reap: reapSandboxes });
+  if (idleMinutes() || attachedIdleMinutes()) {
+    startIdleReaper({ minutes: idleMinutes(), attachedMinutes: attachedIdleMinutes(), candidates: idleCandidates, reap: reapSandboxes });
   }
 });
 
@@ -1745,13 +1745,26 @@ const makeRoom = createMakeRoom({
 });
 runtime.setMakeRoom(makeRoom);
 
-async function reapSandboxes(projectId) {
-  // Someone may have connected since the check.
-  if (SANDBOX_TYPES.some(t => sessions.get(sessionKey(projectId, t))?.clientCount > 0)) return;
+// attached: a page is open on it (LOOP_SANDBOX_ATTACHED_IDLE_MINUTES). Its
+// terminals then close as stopped, and the page says why and waits for Start
+// (reconnecting would start it again).
+async function reapSandboxes(projectId, { attached = false } = {}) {
+  // Someone may have connected, or typed, since the check.
+  const open = SANDBOX_TYPES.some(t => sessions.get(sessionKey(projectId, t))?.clientCount > 0);
+  if (open && !attached) return;
+  if (attached) {
+    if (isAgentBusy(projectId)) return;
+    let last = lastActivity(projectId);
+    for (const t of SANDBOX_TYPES) {
+      const s = sessions.get(sessionKey(projectId, t));
+      if (s) last = Math.max(last, await s.lastActivity());
+    }
+    if (Date.now() - last < attachedIdleMinutes() * 60_000) return;
+  }
   const pods = await runtime.listSessions();
   if (sessions.has(sessionKey(projectId, 'agent')) || pods.some(p => p.projectId === projectId && p.type === 'agent')) {
     markAgentResume(projectId);
   }
-  for (const type of SANDBOX_TYPES) await destroyProjectSessions(projectId, type);
+  for (const type of SANDBOX_TYPES) await destroyProjectSessions(projectId, type, attached ? { stopped: true, idle: true } : {});
   forgetActivity(projectId);
 }

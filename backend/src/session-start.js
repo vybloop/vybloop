@@ -13,8 +13,9 @@
 //   { type: 'sandbox', state: 'ready', warning, toolsFailed }
 //       toolsFailed: the project's tools are missing; their log says why
 //   { type: 'sandbox', state: 'failed', reason: quota | capacity | error, resource?, message }
-//   { type: 'sandbox', state: 'stopped', forRoom }   the user stopped it, or
-//       (forRoom) Loop did, to make room (make-room.js)
+//   { type: 'sandbox', state: 'stopped', forRoom, idle }   the user stopped it, or
+//       (forRoom) Loop did, to make room (make-room.js), or (idle) because
+//       nothing happened in it for long with a page open (idle-reaper.js)
 //
 // After failed and stopped the socket closes with one of the codes below, and
 // the page waits for the user: reconnecting would start the sandbox again.
