@@ -233,7 +233,7 @@ test('the session wrapper becomes the command, and keeps the watcher running', a
   const { MAIN_SCRIPT } = await import('../src/runtime/k8s/sessions.js');
   // A stray quote inside the relay's single-quoted script would end it early.
   execFileSync('sh', ['-n', '-c', MAIN_SCRIPT]);
-  const relay = MAIN_SCRIPT.slice(MAIN_SCRIPT.indexOf("relay='") + 7, MAIN_SCRIPT.indexOf("'\nif command -v setsid"));
+  const relay = MAIN_SCRIPT.slice(MAIN_SCRIPT.indexOf("relay='") + 7, MAIN_SCRIPT.indexOf("'\n# Run in the background"));
   execFileSync('sh', ['-n', '-c', relay]);
   assert.match(relay, /env kill -WINCH/);
   const marks = join(dir, `watch-${Math.random().toString(36).slice(2)}`);

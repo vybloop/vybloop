@@ -13,6 +13,7 @@ import { KVM_RESOURCE, GPU_RUNTIME_CLASS } from './compose.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 import { prepareSandbox } from './sandbox.js';
 import { buildkitAddr, holdBuildkit } from './buildkit.js';
+import { RESIZE_PATH } from '../../sandbox-client.js';
 import { applyPodResources, parseQuantity, quotaShortage, outOfCapacity, CAPACITY_MESSAGE } from './resources.js';
 import { CONTEXT_DIR, FRAGMENT, CONFIG } from '../../sandbox-image.js';
 import { TOOLS_FAILED } from '../../session-start.js';
@@ -67,6 +68,12 @@ export function sessionSecret({ projectId, type, spec }) {
 //     group: some runtimes (gVisor) change the TTY's size on attach without
 //     signalling it, so full-screen programs keep drawing at the old size.
 //     Where the kernel already signals, the extra signal changes nothing.
+//     The relay is sandbox/loop-resize.pl, which starts no process and costs
+//     nothing measurable. Only in an image without perl a shell loop does it,
+//     which costs more: it starts stty and sleep twice a second.
+//     Either runs in a session of its own (setsid): in the terminal's
+//     session it would be a background process group once a job takes the
+//     foreground, and job control then refuses the shell's stty.
 export const MAIN_SCRIPT = `
 main=$$
 watch=$1; shift
@@ -76,9 +83,6 @@ if [ -n "$watch" ] && command -v node >/dev/null 2>&1; then
       sleep 2
     done ) </dev/null >/dev/null 2>&1 &
 fi
-# The resize relay, in a session of its own (setsid): in the terminal's
-# session it would be a background process group once a job takes the
-# foreground, and job control then refuses its stty.
 relay='
   last=
   while kill -0 "$1" 2>/dev/null; do
@@ -94,10 +98,12 @@ relay='
     fi
     sleep 0.5
   done'
-if command -v setsid >/dev/null 2>&1; then
-  setsid sh -c "$relay" loop-resize "$main" </dev/null >/dev/null 2>&1 &
+# Run in the background ("detached ... &"), so exec only replaces that subshell.
+detached() { if command -v setsid >/dev/null 2>&1; then exec setsid "$@"; else exec "$@"; fi; }
+if command -v perl >/dev/null 2>&1 && [ -f ${RESIZE_PATH} ]; then
+  detached perl ${RESIZE_PATH} "$main" </dev/null >/dev/null 2>&1 &
 else
-  sh -c "$relay" loop-resize "$main" </dev/null >/dev/null 2>&1 &
+  detached sh -c "$relay" loop-resize "$main" </dev/null >/dev/null 2>&1 &
 fi
 exec "$@"
 `;

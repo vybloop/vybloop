@@ -26,12 +26,17 @@
 //   loop-memory.cjs  stops the largest program before the sandbox reaches its
 //                  memory limit (sandbox/loop-memory.cjs, its own file); runs
 //                  inside loop-watch.js.
+//   loop-resize.pl  passes terminal resizes on where the runtime doesn't
+//                  signal them (sandbox/loop-resize.pl); started next to the
+//                  session's command by MAIN_SCRIPT (runtime/k8s/sessions.js).
 import { writeFileSync, readFileSync } from 'fs';
 
 export const API_CLIENT_PATH = '/claudeconfig/loop-api.js';
 export const WATCHER_PATH = '/claudeconfig/loop-watch.js';
 const GUARD_PATH = '/claudeconfig/loop-memory.cjs';
 const GUARD = readFileSync(new URL('./sandbox/loop-memory.cjs', import.meta.url), 'utf8');
+export const RESIZE_PATH = '/claudeconfig/loop-resize.pl';
+const RESIZE = readFileSync(new URL('./sandbox/loop-resize.pl', import.meta.url), 'utf8');
 
 const API_CLIENT = `#!/usr/bin/env node
 // Written by Loop (sandbox-client.js); talks to Loop's sandbox API.
@@ -404,8 +409,9 @@ console.error('loop-watch: watching ' + watches.size + ' directories under ' + r
 export function installSandboxClient() {
   writeFileSync(API_CLIENT_PATH, API_CLIENT, { mode: 0o755 });
   writeFileSync(GUARD_PATH, GUARD);
+  writeFileSync(RESIZE_PATH, RESIZE);
   writeFileSync(WATCHER_PATH, WATCHER, { mode: 0o755 });
 }
 
 // For tests: the scripts as written.
-export const scripts = { API_CLIENT, WATCHER, GUARD };
+export const scripts = { API_CLIENT, WATCHER, GUARD, RESIZE };
