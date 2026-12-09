@@ -41,6 +41,23 @@ test('requests that change something count as use, and as busy until they end; r
   assert.deepEqual((await activity()).busy, []);
 });
 
+test('asking a dev stack to sleep or wake is busy while under way, but not use', async () => {
+  _reset();
+  const activity = createActivity({ startedAt: 0, lastOutput: async () => 0, checks: {} });
+  const call = (method, path) => { const res = new EventEmitter(); trackUse({ method, path }, res, () => {}); return res; };
+  for (const what of ['sleep', 'wake']) {
+    const req = call('POST', `/api/projects/x/${what}`);
+    assert.deepEqual((await activity()).busy, ['request']);
+    req.emit('close');
+    const a = await activity();
+    assert.deepEqual(a.busy, []);
+    assert.ok(a.quietSeconds > 1e6, `${what}: still quiet`);
+  }
+  // Other requests about a project still are.
+  call('POST', '/api/projects/x/run').emit('close');
+  assert.equal((await activity()).quietSeconds, 0);
+});
+
 test('served on the metrics port; no answer rather than a wrong one', async () => {
   let fail = false;
   const server = serveMetrics({ port: '0', m: createMetrics(), activity: async () => { if (fail) throw new Error('kubectl'); return { busy: [], quietSeconds: 3 }; } });

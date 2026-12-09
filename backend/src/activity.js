@@ -21,14 +21,19 @@ export const typed = data => String(data)
   .replace(/\x1b\[(?:[?>=]?[\d;]*(?:[cRn]|\$y)|[IO])/g, '')
   .replace(/\x0c/g, '') !== '';
 
-// Changes under way, counted and noted as use.
+// Changes under way, counted and noted as use. Putting a dev stack to sleep
+// or waking it is counted while under way but isn't use: whatever decides
+// to sleep stacks asks again later, and a visit to an app isn't a visit to
+// Loop.
+const NOT_USE = /^\/api\/projects\/[^/]+\/(?:sleep|wake)$/;
 let changing = 0;
 export function trackUse(req, res, next) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-  noteUse();
+  const use = !NOT_USE.test(req.path);
+  if (use) noteUse();
   if (req.path === '/api/active') return next();
   changing++;
-  res.once('close', () => { changing--; noteUse(); });
+  res.once('close', () => { changing--; if (use) noteUse(); });
   next();
 }
 
