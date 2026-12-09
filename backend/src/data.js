@@ -1066,7 +1066,7 @@ if (config.gitName || config.gitEmail) applyGitAuthor(config.gitName, config.git
 // log history (LOOP_LOGS_URL, log-history.js).
 export function getConfig() {
   const { githubPat: _, ...rest } = config;
-  return { ...rest, agentCli: getAgentCli(), agents: AGENT_CLIS, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL, logHistory: !!process.env.LOOP_LOGS_URL };
+  return { ...rest, agentCli: getAgentCli(), agents: AGENT_CLIS, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL, logHistory: !!process.env.LOOP_LOGS_URL, stackSleep: process.env.LOOP_STACK_SLEEP === '1' };
 }
 
 // The effective IANA zone for the sandbox containers. An empty/unset value
@@ -1170,6 +1170,16 @@ export function setHostNetwork(projectId, enabled) {
   project.hostNetwork = !!enabled;
   persist();
   return project.hostNetwork;
+}
+
+// Keep running: the dev stack never sleeps (LOOP_STACK_SLEEP).
+export function setKeepRunning(projectId, on) {
+  const project = projects.find(p => p.id === projectId);
+  if (!project) return null;
+  if (on) project.keepRunning = true;
+  else delete project.keepRunning;
+  persist();
+  return !!on;
 }
 
 export function updateConfig(updates) {

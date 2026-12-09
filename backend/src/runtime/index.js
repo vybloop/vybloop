@@ -43,6 +43,14 @@
 //   stackRunning(id, repoPath) -> boolean; logStackState(id, buf)
 //   followStackLogs(id, repoPath, since, { onLine, onEnd }) -> { stop() }
 //   setStackAccess(id, access) — who may reach the app ({ public, allowed })
+//   stackStarting(id) -> whether that dev stack is being built or started
+//   stackSleep(id, { minAgeMs }) — delete the running stack's pod, keeping what's needed to
+//       wake it (no build); throws with .status 409 if it isn't running or
+//       publishes no port. stackAsleep(id) -> boolean.
+//   stackWake(id, { onCreated }) -> { ready }: recreate it; ready once its
+//       first port accepts connections (false: running, port not yet open).
+//       Calls at the same time share one start. prepareStackUp and stackDown
+//       end the sleep too.
 // Releases (a project's deployed stack, apart from Run/Stop; ../releases.js)
 //   releaseUp(id, dir, n, buf) — build and run the stack in `dir` (an
 //       exported commit plus its .env) as release n, replacing the running one

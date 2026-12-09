@@ -16,6 +16,7 @@ import { askForRoom, createWithRoom } from './room.js';
 import { outOfCapacity, capacityError, CAPACITY_WAIT } from './resources.js';
 import { pushedRepos } from './instance.js';
 import { metrics, outcomeOf } from '../../metrics.js';
+import { clearSleep } from './stack-sleep.js';
 
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
 const HEARTBEAT_MS = 20_000;
@@ -25,6 +26,7 @@ const START_TIMEOUT_MS = 15 * 60_000;
 // In-flight `up` per project id: the build (or wait) process to kill on cancel.
 const ups = new Map(); // id -> { proc, cancelled }
 export const stacksStarting = () => ups.size > 0;
+export const stackStarting = (id) => ups.has(id);
 
 class Cancelled extends Error {
   constructor() { super('stack start cancelled'); this.cancelled = true; }
@@ -178,6 +180,8 @@ export async function logPodState(pod, buf) {
 
 export async function prepareStackUp(id) {
   await deletePod(stackPodName(id)).catch(() => {});
+  // Run builds afresh, also for a sleeping stack.
+  await clearSleep(id).catch(err => console.error(`[stack] ${id}: clearing sleep failed:`, err.message));
 }
 
 // Build every image, create the pod, and wait until its containers have

@@ -15,6 +15,7 @@ class LoopSetupPage extends LitElement {
     _busy: { state: true },
     _note: { state: true }, // { action, text, error }
     _hostNetwork: { state: true }, // null: not offered here
+    _keepRunning: { state: true }, // set, until the project row has it
   };
 
   constructor() {
@@ -31,6 +32,7 @@ class LoopSetupPage extends LitElement {
       this._cli = null;
       this._note = null;
       this._hostNetwork = null;
+      this._keepRunning = null;
       if (this.project?.hasCompose) this._loadHostNetwork();
     }
   }
@@ -94,6 +96,14 @@ class LoopSetupPage extends LitElement {
     });
   }
 
+  _setKeepRunning(on) {
+    return this._do('keep', async () => {
+      const body = await this._fetch(`/api/projects/${this.project.id}/keep-running`, { method: 'PUT', body: { on } });
+      this._keepRunning = body.keepRunning;
+      return body.keepRunning ? 'Dev keeps running until you stop it.' : 'Dev sleeps again when nobody uses it.';
+    });
+  }
+
   _setHostNetwork(enabled) {
     return this._do('network', async () => {
       const body = await this._fetch(`/api/projects/${this.project.id}/host-network`, { method: 'POST', body: { enabled } });
@@ -138,6 +148,11 @@ class LoopSetupPage extends LitElement {
         <div><h2>Restart the sandbox</h2><span class="muted">Stops the agent and shell, then starts them with the current tools.</span>${this._renderNote('restart')}</div>
         <button class="btn" ?disabled=${!!this._busy} @click=${this._restart}>${this._busy === 'restart' ? 'Restarting…' : 'Restart'}</button>
       </div>
+      ${this.config?.stackSleep && this.project.hasCompose ? html`
+        <div class="item">
+          <div><h2>Keep running</h2><span class="muted">Dev normally goes to sleep when nobody has used it for a while, and starts again on the next visit. Keep it running for apps that work on their own, like a bot or a scheduled job.</span>${this._renderNote('keep')}</div>
+          <label><input type="checkbox" .checked=${this._keepRunning ?? this.project.keepRunning === true} ?disabled=${!!this._busy} @change=${e => this._setKeepRunning(e.target.checked)}> Keep running</label>
+        </div>` : ''}
       ${this._hostNetwork === null ? '' : html`
         <div class="item">
           <div><h2>Host networking</h2><span class="muted">Lets the compose file use <code>network_mode: host</code>. The app must then listen on HOST_PORT itself.</span>${this._renderNote('network')}</div>

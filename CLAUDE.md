@@ -65,6 +65,9 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `GET` | `/api/projects/:id/changes` | List pending file changes. |
 | `POST` | `/api/projects/:id/commit` | Commit staged changes. Body: `{ message }`. |
 | `POST` | `/api/projects/:id/run` | Start or stop the project's compose stack. Requires `docker-compose.yml` in the repo root. Returns `{ status }`. |
+| `POST` | `/api/projects/:id/sleep` | With `LOOP_STACK_SLEEP=1`: put the running dev stack to sleep; 409 `{ error }` with the reason it shouldn't (see "Sleeping dev stacks"). |
+| `POST` | `/api/projects/:id/wake` | With `LOOP_STACK_SLEEP=1`: wake it; answers `{ status, ready }` once its port accepts connections. |
+| `PUT` | `/api/projects/:id/keep-running` | `{ on }`: never put this project's dev stack to sleep. |
 | `GET` | `/api/projects/:id/stack-manifest` | The stack as Loop runs it: `{ ok, pod, builds, warnings }` or `{ ok: false, error }`. |
 | `POST` | `/api/projects/:id/host-network` | Opt the project in or out of `network_mode: host`. Body: `{ enabled }`. |
 | `POST` | `/api/projects/:id/changes/stage-all` | Stage all changed files. |
@@ -370,6 +373,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_LOGS_URL` | — | A log history service holding the apps' past output, so the Logs page goes back in time (see "Log history"). |
 | `LOOP_LOGS_TOKEN_FILE` | — | With the log history service: a file whose contents are sent as a bearer token on every call, read each time. |
 | `LOOP_SANDBOX_IDLE_MINUTES` | `0` (off) | Stop a project's sandboxes after this many idle minutes (see "Idle reaping"). |
+| `LOOP_STACK_SLEEP` | — | `1`: dev stacks can be put to sleep and woken through the API (see "Sleeping dev stacks"), and the Setup page offers **Keep running**. Loop never decides to sleep one by itself. |
 | `LOOP_SANDBOX_ATTACHED_IDLE_MINUTES` | `0` (off) | The same with a page open on them: nothing printed and no sandbox API call for this long (see "Idle reaping"). Meant to be longer than the other. |
 
 Settings in `.env` reach Loop through the `loop-env` Secret, which `install.sh` writes (not `dev.sh`).
@@ -490,6 +494,12 @@ Labels only take values from the sets in that file, never a project's name or an
 `GET /activity` on the metrics port answers `{ busy, quietSeconds }`, so whoever runs Loop can restart it when nobody minds. `busy` lists what a restart would break or disturb now (a working agent, a build, a starting stack or sandbox, a deploy, a clone, a change or upload under way); `quietSeconds` is the time since someone used Loop or an agent printed something, at most since Loop started. An open page isn't use: pages report clicks and keys (`POST /api/active`, at most once a minute), and typing in a terminal counts, but not what xterm answers by itself (`typed()`). Something new that a restart would break needs a check there. 503: it can't tell, so don't.
 
 A page that stays open over an upgrade compares its own script with the one Loop serves now (`GET /api/version`) and offers to reload.
+
+### Sleeping dev stacks — `runtime/k8s/stack-sleep.js`
+
+With `LOOP_STACK_SLEEP=1`, something that knows nobody has used a dev app for a while (Loop can't see its visitors) calls `POST /api/projects/:id/sleep`. Loop has the last word, and answers 409 with the reason when **Keep running** is on (`keepRunning` on the row), the stack isn't running or is starting, its pod is younger than the quiet time, a terminal of the project is open, the agent is working, or its agent or shell did anything within the quiet time (`LOOP_SANDBOX_IDLE_MINUTES`, else 30 min; before Loop started counts as recent), or the stack publishes no port through a Service (nothing could wake it).
+
+Asleep, the pod is gone but its Service stays, annotated `loop.app/state: asleep`, with the pod to recreate in `loop.app/pod` (the pod as it ran: images by digest, minus what the cluster filled in, `wakeManifest()`). The project's status is `asleep`; a Loop restart finds it from the Service. `POST /api/projects/:id/wake`, or **Wake** on the project page, creates that pod (no build, so the same version as before) and answers once its first port accepts connections (`ready: false` if it doesn't within a minute of running), then removes both annotations. Calls at the same time share one start; whoever routes to the app should call it for a visit and hold the request. Run builds afresh (`prepareStackUp` ends the sleep); Stop and deleting the project remove the Service and so the sleep. Files changed since the last Run still show as such after a wake.
 
 ### Idle reaping — `backend/src/idle-reaper.js`
 

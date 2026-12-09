@@ -110,6 +110,9 @@ class LoopProjectScreen extends LitElement {
     _release: { state: true },
     _files: { state: true },
     _running: { state: true },
+    // Dev is asleep (its pod went while nobody used it; a visit or Wake starts it).
+    _asleep: { state: true },
+    _waking: { state: true },
     _agentBusy: { state: true },
     _stopping: { state: true },
     _commitMsg: { state: true },
@@ -1739,6 +1742,8 @@ class LoopProjectScreen extends LitElement {
     this.project = null;
     this._files = [];
     this._running = false;
+    this._asleep = false;
+    this._waking = false;
     this._commitMsg = '';
     this._activeTab = 'agent';
     this._committing = false;
@@ -1908,6 +1913,7 @@ class LoopProjectScreen extends LitElement {
       this._connectedProjectId = this.project.id;
 
       this._running = this.project.status === 'running';
+      this._asleep = this.project.status === 'asleep';
       this._stopping = this.project.status === 'stopping';
       if (reconnect) {
         this._loadChanges();
@@ -3392,8 +3398,9 @@ class LoopProjectScreen extends LitElement {
     this._sse.addEventListener('status', (e) => {
       const { status, detail } = JSON.parse(e.data);
       this._running = status === 'running';
+      this._asleep = status === 'asleep';
       this._stopping = status === 'stopping';
-      if (status !== 'running') this._stale = false;
+      if (status !== 'running' && status !== 'asleep') this._stale = false;
       this._buildError = (status === 'error' && detail) ? detail : '';
       this._emitRuntime({ status });
     });
@@ -3821,8 +3828,9 @@ class LoopProjectScreen extends LitElement {
     if (!this.project?.hasCompose) return '';
     const starting = this._running && !this._ports.length;
     const tip = this._tip;
-    const up = this._running || this._stopping;
-    const [dot, state] = this._stopping ? ['busy', 'stopping…'] : this._buildError ? ['bad', 'failed'] : starting ? ['busy', 'starting…'] : this._running ? ['on', 'running'] : ['', 'stopped'];
+    const up = this._running || this._stopping || this._asleep;
+    const [dot, state] = this._stopping ? ['busy', 'stopping…'] : this._buildError ? ['bad', 'failed'] : this._waking ? ['busy', 'waking…']
+      : starting ? ['busy', 'starting…'] : this._running ? ['on', 'running'] : this._asleep ? ['', 'asleep'] : ['', 'stopped'];
     const port = this._appPort;
     const devUrl = port && this._appUrl(port);
     const r = this._release;
@@ -3837,7 +3845,8 @@ class LoopProjectScreen extends LitElement {
         <div class="env ${tip ? 'tip-ring' : ''}">
           ${this._appReady
             ? html`<a @click=${() => tipDone(this, 'open')} href=${devUrl} target="_blank" rel="noopener noreferrer" title=${`Open ${devUrl}`}>${dev}${iconExternal}</a>`
-            : html`<button title=${this._buildError || "Dev's logs"} @click=${() => this._openLogs('dev')}>${dev}</button>`}
+            : html`<button title=${this._buildError || (this._asleep ? 'Sleeping: starts on the next visit' : "Dev's logs")} @click=${() => this._openLogs('dev')}>${dev}</button>`}
+          ${this._asleep && !this._stopping ? html`<button class="icon go" aria-label="Wake dev" title="Wake dev: starts it as it was, without building" ?disabled=${this._waking} @click=${this._wake}>${iconPlay}</button>` : ''}
           ${this._running && !this._stopping ? html`<button class="icon ${this._stale ? 'stale' : ''}" aria-label="Restart dev" title=${this._stale ? 'Files changed: restart to apply' : 'Restart dev'} @click=${this._restartRun}>${iconRefresh}</button>` : ''}
           <button class="icon ${up ? '' : 'go'}" aria-label=${up ? 'Stop dev' : 'Run dev'} title=${up ? 'Stop dev' : 'Run dev'} ?disabled=${this._stopping} @click=${this._toggleRun}>${up ? iconStop : iconPlay}</button>
         </div>
@@ -4590,11 +4599,29 @@ class LoopProjectScreen extends LitElement {
       if (res.ok) {
         const { status } = await res.json();
         this._running = status === 'running';
+        this._asleep = status === 'asleep';
         this._stopping = status === 'stopping';
       }
     } catch (e) {
       this._running = !this._running;
       this._stopping = false;
+    }
+  }
+
+  // Wake a sleeping dev stack: the same version as before, no build.
+  async _wake() {
+    if (!this.project || this._waking) return;
+    this._waking = true;
+    this._buildError = '';
+    try {
+      const res = await fetch(`/api/projects/${this.project.id}/wake`, { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) this._buildError = body.error || 'Couldn\'t wake it — see Logs';
+      else { this._running = true; this._asleep = false; }
+    } catch {
+      this._buildError = 'Couldn\'t reach Loop. Try again.';
+    } finally {
+      this._waking = false;
     }
   }
 
@@ -4607,8 +4634,9 @@ class LoopProjectScreen extends LitElement {
       if (!res.ok) return;
       const project = await res.json();
       this._running = project.status === 'running';
+      this._asleep = project.status === 'asleep';
       this._stopping = project.status === 'stopping';
-      if (project.status !== 'running') this._stale = false;
+      if (project.status !== 'running' && project.status !== 'asleep') this._stale = false;
     } catch { /* keep whatever we had */ }
     if (this._running) this._fetchPorts();
   }

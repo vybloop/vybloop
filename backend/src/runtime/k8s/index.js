@@ -6,6 +6,7 @@ import { capabilities, setCapabilities, sessionCommand, destroySessions, listSes
 import { describeSandbox, pruneSandboxImages } from './sandbox.js';
 import { agentVersions, installAgents } from './agents.js';
 import * as stacks from './stacks.js';
+import { stackSleep, stackWake, stackAsleep } from './stack-sleep.js';
 import { releaseUp, releaseDown, releaseState, releasePorts, releaseLogs, setReleaseAccess } from './releases.js';
 import * as storage from './storage.js';
 import { KVM_RESOURCE } from './compose.js';
@@ -67,6 +68,9 @@ export default {
       || `http://loop.${instance.loopNamespace}.svc.cluster.local:${port}/sandbox-api/v1`;
   },
   ...stacks,
+  stackSleep,
+  stackWake,
+  stackAsleep,
   releaseUp,
   releaseDown,
   releaseState,

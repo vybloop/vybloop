@@ -51,6 +51,7 @@ import {
   createProjectFolder,
   renameProjectFolder,
   deleteProjectFolder,
+  setKeepRunning,
   setProjectFolder,
   createFile,
   renameItem,
@@ -143,6 +144,10 @@ async function publishPorts(projectId, repoPath, { attempts = 20, intervalMs = 1
 
 // Stop everything live for a project id (a project or one of its workstreams)
 // before its files are removed.
+// Statuses in which a dev stack holds something in the cluster: Stop and
+// deleting the project must take it down.
+const STACK_UP = ['running', 'asleep'];
+
 async function teardownProject(id, isRunning) {
   await destroyProjectSessions(id);
   stopLogCapture(id);
@@ -274,9 +279,9 @@ app.delete('/api/projects/:id', async (req, res) => {
   // teardown explicitly — deleting the project deletes them too.
   for (const wsId of getWorkstreamIds(id)) {
     const ws = await getProject(wsId);
-    await teardownProject(wsId, ws?.hasCompose && ws.status === 'running');
+    await teardownProject(wsId, ws?.hasCompose && STACK_UP.includes(ws.status));
   }
-  await teardownProject(id, project.hasCompose && project.status === 'running');
+  await teardownProject(id, project.hasCompose && STACK_UP.includes(project.status));
 
   const result = deleteProject(id);
   if (!result) return res.status(404).json({ error: 'not found' });
@@ -379,7 +384,8 @@ app.post('/api/projects/:id/run', async (req, res) => {
 
   const id = req.params.id;
   const repoPath = `/data/${id}/git`;
-  const isRunning = project.status === 'running';
+  // Asleep counts as up: the toggle stops it (Wake starts it).
+  const isRunning = STACK_UP.includes(project.status);
 
   if (project.status === 'stopping') {
     return res.status(409).json({ error: 'stop already in progress' });
@@ -666,6 +672,114 @@ app.put('/api/projects/:id/access/:kind', async (req, res) => {
   await update.catch(err => console.error(`[access] ${id}/${kind}: updating the Service failed:`, err.message));
   if (kind === 'release') notifyRelease(id);
   res.json(result);
+});
+
+// ── Sleep and wake (LOOP_STACK_SLEEP=1) ─────────────────────────────────────
+// Something outside Loop that knows the dev app hasn't been used asks it to
+// sleep: its pod goes, its Service stays, and a visit wakes it (that caller
+// again, or Wake in the page). Loop refuses when it knows better (whyAwake).
+const stackSleepOn = () => process.env.LOOP_STACK_SLEEP === '1';
+const wakes = new Map(); // id -> promise of { ready }
+
+// Why a project's dev stack should keep running now, or null. Its terminals
+// and agent count, quiet for as long as idle sandboxes are given
+// (LOOP_SANDBOX_IDLE_MINUTES, else 30 min), and so does its pod's age.
+async function whyAwake(id) {
+  const quietMs = (idleMinutes() || 30) * 60_000;
+  const project = await getProject(id);
+  if (project.keepRunning) return 'Keep running is on';
+  if (project.status !== 'running' || runtime.stackStarting(id)) return 'it isn\'t running, or is starting';
+  if (isAgentBusy(id)) return 'the agent is working';
+  let last = Math.max(lastActivity(id), loopStartedAt);
+  for (const t of SANDBOX_TYPES) {
+    const s = sessions.get(sessionKey(id, t));
+    if (s?.clientCount > 0) return 'a terminal is open';
+    if (s) last = Math.max(last, await s.lastActivity());
+  }
+  if (Date.now() - last < quietMs) return 'its agent or shell was used recently';
+  return null;
+}
+
+app.post('/api/projects/:id/sleep', async (req, res) => {
+  if (!stackSleepOn()) return res.status(404).json({ error: 'not found' });
+  const id = req.params.id;
+  const project = await getProject(id);
+  if (!project) return res.status(404).json({ error: 'not found' });
+  if (project.status === 'asleep') return res.json({ status: 'asleep' });
+  if (wakes.has(id)) return res.status(409).json({ error: 'it is waking' });
+  const why = await whyAwake(id);
+  if (why) return res.status(409).json({ error: why });
+  try {
+    await runtime.stackSleep(id, { minAgeMs: (idleMinutes() || 30) * 60_000 });
+  } catch (err) {
+    if (err.status === 409) return res.status(409).json({ error: err.message });
+    console.error(`[sleep] ${id}:`, err.message);
+    return res.status(500).json({ error: 'Loop couldn\'t put the app to sleep.' });
+  }
+  // Stopped or restarted meanwhile: that wins (it removed or replaced the pod).
+  if (getProjectStatus(id) !== 'running') return res.status(409).json({ error: 'it was stopped or restarted' });
+  stopLogCapture(id);
+  setProjectStatus(id, 'asleep');
+  broadcastStatus(id, 'asleep');
+  broadcastPorts(id, []);
+  getOrCreateBuffer(id).add('[loop] Asleep: nobody used the app for a while. It starts again on the next visit.');
+  console.log(`[sleep] ${id} is asleep`);
+  res.json({ status: 'asleep' });
+});
+
+// Wake a sleeping dev stack; calls at the same time share one start.
+function wakeStack(id) {
+  if (wakes.has(id)) return wakes.get(id);
+  const repoPath = `/data/${id}/git`;
+  const buf = getOrCreateBuffer(id);
+  const since = new Date().toISOString();
+  const started = Date.now();
+  const p = runtime.stackWake(id, {
+    onCreated: () => {
+      setProjectStatus(id, 'running');
+      broadcastStatus(id, 'running');
+    },
+  }).then(({ ready }) => {
+    buf.add(`[loop] Woke up in ${Math.round((Date.now() - started) / 100) / 10}s${ready ? '' : ' (its port isn\'t open yet)'}`);
+    startLogCapture(id, repoPath, since);
+    publishPorts(id, repoPath);
+    return { ready };
+  }).catch((err) => {
+    console.error(`[wake] ${id}:`, err.message);
+    if (err.status === 409) throw err;
+    buf.add(`[loop] Failed to wake: ${err.userMessage ?? err.message}`);
+    setProjectStatus(id, 'error');
+    broadcastStatus(id, 'error', startErrorDetail(err));
+    throw err;
+  }).finally(() => wakes.delete(id));
+  wakes.set(id, p);
+  return p;
+}
+
+app.post('/api/projects/:id/wake', async (req, res) => {
+  if (!stackSleepOn()) return res.status(404).json({ error: 'not found' });
+  const id = req.params.id;
+  const project = await getProject(id);
+  if (!project) return res.status(404).json({ error: 'not found' });
+  // Running: answer at once, unless Loop went away halfway through a wake.
+  if (project.status !== 'asleep' && !wakes.has(id) && !await runtime.stackAsleep(id).catch(() => false)) {
+    return project.status === 'running' ? res.json({ status: 'running', ready: true })
+      : res.status(409).json({ error: 'it isn\'t asleep' });
+  }
+  try {
+    const { ready } = await wakeStack(id);
+    res.json({ status: 'running', ready });
+  } catch (err) {
+    if (err.status === 409) return res.status(409).json({ error: err.message });
+    res.status(err.quota || err.capacity ? 503 : 500).json({ error: startErrorDetail(err), ...(err.quota ? { reason: 'quota' } : err.capacity ? { reason: 'capacity' } : {}) });
+  }
+});
+
+// Keep running: never put this project's dev stack to sleep. Body: { on }.
+app.put('/api/projects/:id/keep-running', (req, res) => {
+  const on = setKeepRunning(req.params.id, req.body?.on === true);
+  if (on === null) return res.status(404).json({ error: 'not found' });
+  res.json({ keepRunning: on });
 });
 
 // The stack as the runtime runs it: { ok: true, pod, builds, warnings } or
@@ -1590,6 +1704,10 @@ async function restoreComposeStates() {
         notifyProjectStarted(p.id);
         startLogCapture(p.id, repoPath);
         console.log(`[compose] restored running state for ${p.id}`);
+      } else if (await runtime.stackAsleep(p.id)) {
+        setProjectStatus(p.id, 'asleep');
+        notifyProjectStarted(p.id);
+        console.log(`[compose] ${p.id} is asleep`);
       }
     } catch {
       // compose not available or no containers running
@@ -1647,7 +1765,7 @@ serveMetrics({
     checks: {
       agent: anyAgentBusy,
       build: () => !runtime.buildkitIdle(),
-      app: () => runtime.stacksStarting(),
+      app: () => runtime.stacksStarting() || wakes.size > 0,
       deploy: anyDeploying,
       start: () => creating.size > 0 || startStatus.anyStarting(),
       clone: anyCloning,
