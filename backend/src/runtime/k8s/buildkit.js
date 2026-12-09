@@ -114,6 +114,9 @@ export function buildsRunning(proc = '/proc') {
 
 let lastUse = Date.now();
 let starting = null;
+// Known to be gone (the reaper deleted it or found none), so the reaper
+// needn't ask again until a build starts one: an idle Loop runs no kubectl.
+let gone = false;
 
 // Someone is about to build, or between two builds: not idle until the
 // returned function is called.
@@ -184,6 +187,7 @@ async function startPod({ onStart, onWait, projectId, say }) {
 export async function buildkitAddr(opts = {}) {
   if (!settings.pod) return settings.addr;
   lastUse = Date.now();
+  gone = false;
   starting ??= ensurePod(opts).finally(() => { starting = null; });
   const addr = await starting;
   lastUse = Date.now();
@@ -221,10 +225,14 @@ export async function reapBuildkit({ now = Date.now(), idleMs = settings.idleMin
     lastUse = now;
     return false;
   }
-  if (now - lastUse < idleMs) return false;
-  if (!(await getOrNull('pod', POD))) return false;
+  if (now - lastUse < idleMs || gone) return false;
+  if (!(await getOrNull('pod', POD))) {
+    if (!starting) gone = true;
+    return false;
+  }
   console.log(`[buildkit] stopping the idle BuildKit pod (no build for ${Math.round((now - lastUse) / 60_000)} min)`);
   await deletePod();
+  if (!starting) gone = true;
   return true;
 }
 
@@ -234,4 +242,4 @@ export function startBuildkitReaper() {
 }
 
 // For tests.
-export function _setLastUse(t) { lastUse = t; }
+export function _setLastUse(t) { lastUse = t; gone = false; }

@@ -1,7 +1,7 @@
 import './setup.js';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { buildkitSettings, buildkitConfig, buildkitPod, buildsRunning, reapBuildkit, _setLastUse } from '../src/runtime/k8s/buildkit.js';
@@ -70,4 +70,41 @@ test('the idle stop leaves BuildKit alone while building or recently used', asyn
   assert.equal(await reapBuildkit({ now, idleMs: 10 * 60_000, running: () => true }), false);
   // The running build counted as use.
   assert.equal(await reapBuildkit({ now: now + 5 * 60_000, idleMs: 10 * 60_000, running: () => false }), false);
+});
+
+test('once the BuildKit pod is known to be gone, the idle check runs no kubectl until a build', async () => {
+  // A fake kubectl that logs its calls: `get` finds the pod while its file
+  // exists, `delete` removes it.
+  const bin = mkdtempSync(join(tmpdir(), 'loop-buildkit-kubectl-'));
+  const pod = join(bin, 'pod'), calls = join(bin, 'calls');
+  writeFileSync(join(bin, 'kubectl'), `#!/bin/sh
+echo "$*" >> ${calls}
+case " $* " in
+  *" get "*) [ -f ${pod} ] || { echo 'Error from server (NotFound): pods "buildkitd" not found' >&2; exit 1; }
+             echo '{"metadata":{"name":"buildkitd"}}' ;;
+  *" delete "*) rm -f ${pod} ;;
+esac
+`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const count = () => { try { return readFileSync(calls, 'utf8').trim().split('\n').length; } catch { return 0; } };
+  try {
+    const now = Date.now();
+    const idle = { idleMs: 10 * 60_000, running: () => false };
+    writeFileSync(pod, '');
+    _setLastUse(now - 60 * 60_000);
+    assert.equal(await reapBuildkit({ now, ...idle }), true, 'idle: stopped');
+    const n = count();
+    assert.equal(await reapBuildkit({ now: now + 60_000, ...idle }), false);
+    assert.equal(count(), n, 'gone: not asked again');
+    // A build (here: its use) makes it worth asking again.
+    _setLastUse(now - 60 * 60_000);
+    assert.equal(await reapBuildkit({ now: now + 120_000, ...idle }), false, 'not there');
+    assert.equal(count(), n + 1);
+    assert.equal(await reapBuildkit({ now: now + 180_000, ...idle }), false);
+    assert.equal(count(), n + 1, 'found gone: not asked again');
+  } finally {
+    process.env.PATH = path;
+    rmSync(bin, { recursive: true, force: true });
+  }
 });

@@ -1,7 +1,7 @@
 import './setup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findIdle, idleMinutes, attachedIdleMinutes, noteActivity, lastActivity, forgetActivity } from '../src/idle-reaper.js';
+import { findIdle, idleMinutes, attachedIdleMinutes, unattachedPods, noteActivity, lastActivity, forgetActivity } from '../src/idle-reaper.js';
 
 const MIN = 60_000;
 
@@ -60,4 +60,31 @@ test('a resumed Claude Code agent gets --resume', async () => {
   assert.ok(!fresh.argv.includes('--resume'));
   const resumed = sessionSpec('agent', 'demo', {}, { resume: '0b9c-11aa' });
   assert.deepEqual(resumed.argv.slice(-2), ['--resume', '0b9c-11aa']);
+});
+
+test('pods without a terminal are listed only while one may exist', async () => {
+  let pods = [{ projectId: 'a', type: 'agent' }, { projectId: 'b', type: 'agent' }];
+  let lists = 0;
+  const open = new Set(['b']); // b has a terminal
+  const left = unattachedPods({ list: async () => { lists++; return pods; }, unattached: p => !open.has(p.projectId) });
+  // At first: listed, and a is found (it stays worth listing while it's there).
+  assert.deepEqual((await left.find()).map(p => p.projectId), ['a']);
+  assert.deepEqual((await left.find()).map(p => p.projectId), ['a']);
+  assert.equal(lists, 2);
+  // a reaped: one listing finds none, then nothing is listed.
+  pods = pods.filter(p => p.projectId !== 'a');
+  assert.deepEqual(await left.find(), []);
+  assert.deepEqual(await left.find(), []);
+  assert.equal(lists, 3);
+  // b's session ends with its pod still there: listed again, and found.
+  open.delete('b');
+  left.changed();
+  assert.deepEqual((await left.find()).map(p => p.projectId), ['b']);
+  assert.equal(lists, 4);
+  // A session ending during a listing that finds none keeps the next one.
+  pods = [];
+  const slow = unattachedPods({ list: async () => { lists++; slow.changed(); return []; }, unattached: () => true });
+  await slow.find();
+  await slow.find();
+  assert.equal(lists, 6, 'the change during the first listing counts');
 });

@@ -102,7 +102,7 @@ import { metrics, serveMetrics } from './metrics.js';
 import { createActivity, noteUse, trackUse, typed } from './activity.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv, anyDeploying } from './releases.js';
-import { idleMinutes, attachedIdleMinutes, startIdleReaper, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
+import { idleMinutes, attachedIdleMinutes, startIdleReaper, unattachedPods, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
 import { startBuildCapture, startLogCapture, stopLogCapture, getOrCreateBuffer, stripAnsi } from './log-manager.js';
 
 // Publish a project's port mappings to connected clients. Starting a stack
@@ -1362,7 +1362,7 @@ async function getOrCreateSession(projectId, type, repoPath) {
   const key = sessionKey(projectId, type);
   const existing = sessions.get(key);
   if (existing?.alive) return existing;
-  if (existing) sessions.delete(key);
+  if (existing) { sessions.delete(key); leftPods.changed(); }
   // Several pages connecting at once share one start.
   if (!creating.has(key)) creating.set(key, createSession(projectId, type, repoPath).finally(() => creating.delete(key)));
   return creating.get(key);
@@ -1443,7 +1443,7 @@ async function createSession(projectId, type, repoPath) {
   session.sandboxImage = image;
   session.onExit = () => {
     if (sessions.get(key) !== session) return;
-    sessions.delete(key);
+    sessions.delete(key); leftPods.changed();
     counted.end('ended'); // unless it was ready
     startStatus.forget(key);
     if (type === 'agent') setAgentBusy(projectId, false);
@@ -1477,7 +1477,7 @@ async function createSession(projectId, type, repoPath) {
     }
     const { state, ...why } = status;
     failed(why);
-    sessions.delete(key);
+    sessions.delete(key); leftPods.changed();
     await session.destroy({ code: CLOSE_FAILED, reason: 'sandbox did not start' });
   }).catch((err) => {
     console.error(`[sandbox] following ${key}:`, err.message);
@@ -1496,7 +1496,7 @@ async function createSession(projectId, type, repoPath) {
 async function destroyAllSessions(type) {
   const matches = [...sessions.entries()].filter(([key]) => !type || key.endsWith(`:${type}`));
   for (const [key] of matches) {
-    sessions.delete(key);
+    sessions.delete(key); leftPods.changed();
     startStatus.forget(key);
     if (key.endsWith(':agent')) { setAgentBusy(key.slice(0, -':agent'.length), false); agentAccess.endSession(key.slice(0, -':agent'.length)); }
   }
@@ -1513,7 +1513,7 @@ async function destroyProjectSessions(projectId, type, { stopped = false, forRoo
   const matches = [...sessions.entries()].filter(([key]) =>
     key.startsWith(`${projectId}:`) && (!type || key.endsWith(`:${type}`)));
   for (const [key, session] of matches) {
-    sessions.delete(key);
+    sessions.delete(key); leftPods.changed();
     if (stopped) startStatus.set(key, { state: 'stopped', forRoom, idle }); else startStatus.forget(key);
     if (key.endsWith(':agent')) { setAgentBusy(projectId, false); agentAccess.endSession(projectId); }
     await session.destroy(stopped ? { code: CLOSE_STOPPED, reason: 'stopped' } : {}).catch(() => {});
@@ -1803,22 +1803,25 @@ server.listen(PORT, () => {
 // only sandbox API calls. Nothing counts as idle from before Loop started.
 const loopStartedAt = Date.now();
 
+// Sandbox pods Loop has no terminal of (idle-reaper.js).
+const leftPods = unattachedPods({
+  list: () => runtime.listSessions(),
+  unattached: ({ projectId, type }) => SANDBOX_TYPES.includes(type) && !sessions.has(sessionKey(projectId, type)),
+});
+
 async function idleCandidates() {
   const out = [];
-  const seen = new Set();
   for (const [key, session] of sessions) {
     const i = key.lastIndexOf(':');
     const projectId = key.slice(0, i);
     if (!SANDBOX_TYPES.includes(key.slice(i + 1))) continue;
-    seen.add(key);
     out.push({
       projectId,
       attached: session.clientCount > 0,
       lastActivity: Math.max(await session.lastActivity(), lastActivity(projectId), loopStartedAt),
     });
   }
-  for (const { projectId, type } of await runtime.listSessions()) {
-    if (!SANDBOX_TYPES.includes(type) || seen.has(sessionKey(projectId, type))) continue;
+  for (const { projectId } of await leftPods.find()) {
     out.push({ projectId, attached: false, lastActivity: Math.max(lastActivity(projectId), loopStartedAt) });
   }
   return out;

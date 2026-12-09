@@ -59,6 +59,25 @@ export function findIdle(candidates, { now, idleMs, attachedIdleMs = 0 }) {
     .map(([projectId, p]) => ({ projectId, attached: p.attached }));
 }
 
+// Sandbox pods Loop has no terminal of: from before it started, or left by
+// a session that ended. `list()` lists the pods, `unattached(pod)` says
+// whether one is such a pod. Lists only while one may exist: at first, and
+// after changed() (a session ended); once a listing finds none, not again
+// until the next changed(). So an idle Loop lists nothing (runs no kubectl).
+export function unattachedPods({ list, unattached }) {
+  let changes = 1, clean = 0;
+  return {
+    changed() { changes++; },
+    async find() {
+      if (changes === clean) return [];
+      const asOf = changes;
+      const found = (await list()).filter(unattached);
+      if (!found.length) clean = asOf;
+      return found;
+    },
+  };
+}
+
 // Check every `intervalMs`: candidates() -> as for findIdle; reap(projectId,
 // { attached }). minutes / attachedMinutes: 0 = that kind is never reaped.
 export function startIdleReaper({ minutes, attachedMinutes = 0, candidates, reap, intervalMs = 60_000 }) {
