@@ -92,7 +92,7 @@ import { appUrls } from './app-urls.js';
 import { appDomains } from './app-domains.js';
 import { resourceHistoryFromEnv } from './resource-history.js';
 import { logHistoryFromEnv } from './log-history.js';
-import { openBuildLog, latestBuildLog, searchBuildLogs, hasToolsLog } from './build-logs.js';
+import { openBuildLog, latestBuildLog, searchBuildLogs, hasToolsLog, noteBuildLog } from './build-logs.js';
 import { mergeBuildLines } from './log-merge.js';
 import { createAgentAccess } from './agent-access.js';
 import { createMemoryNotices } from './memory-notices.js';
@@ -722,7 +722,11 @@ app.post('/api/projects/:id/sleep', async (req, res) => {
   setProjectStatus(id, 'asleep');
   broadcastStatus(id, 'asleep');
   broadcastPorts(id, []);
-  getOrCreateBuffer(id).add('[loop] Asleep: nobody used the app for a while. It starts again on the next visit.');
+  // Where the agent reads too (logs, logs --build), saying what's lost: an app
+  // that kept data outside its volumes finds out why here.
+  const asleep = '[loop] Asleep: nobody used the app for a while, so its containers were stopped. It starts again on the next visit, from the same images. Anything its containers wrote outside named volumes is lost.';
+  getOrCreateBuffer(id).add(asleep);
+  noteBuildLog(id, 'dev', asleep);
   console.log(`[sleep] ${id} is asleep`);
   res.json({ status: 'asleep' });
 });
@@ -740,7 +744,9 @@ function wakeStack(id) {
       broadcastStatus(id, 'running');
     },
   }).then(({ ready }) => {
-    buf.add(`[loop] Woke up in ${Math.round((Date.now() - started) / 100) / 10}s${ready ? '' : ' (its port isn\'t open yet)'}`);
+    const woke = `[loop] Woke up in ${Math.round((Date.now() - started) / 100) / 10}s${ready ? '' : ' (its port isn\'t open yet)'}: started again after sleeping, with new containers. What the old ones wrote outside named volumes is gone.`;
+    buf.add(woke);
+    noteBuildLog(id, 'dev', woke);
     startLogCapture(id, repoPath, since);
     publishPorts(id, repoPath);
     return { ready };
@@ -748,6 +754,7 @@ function wakeStack(id) {
     console.error(`[wake] ${id}:`, err.message);
     if (err.status === 409) throw err;
     buf.add(`[loop] Failed to wake: ${err.userMessage ?? err.message}`);
+    noteBuildLog(id, 'dev', `[loop] Failed to wake: ${err.userMessage ?? err.message}`);
     setProjectStatus(id, 'error');
     broadcastStatus(id, 'error', startErrorDetail(err));
     throw err;

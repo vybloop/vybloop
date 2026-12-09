@@ -69,6 +69,22 @@ export function openBuildLog(id, kind, n = null, now = Date.now()) {
   return log;
 }
 
+// A line of Loop's about the app after its build (it went to sleep, it woke),
+// at the end of the newest log of that kind: where the Logs page and the agent
+// (logs, logs --build) find it. A new log if there's none. Never throws.
+export function noteBuildLog(id, kind, msg, time = new Date().toISOString()) {
+  const [f] = files(id, kind);
+  const path = f && join(dirOf(id), f.name);
+  const running = path && [...open].find(l => l.path === path);
+  if (running) return running.add(msg, time);
+  if (!f) {
+    const log = openBuildLog(id, kind, null, Date.parse(time) || Date.now());
+    log.add(msg, time);
+    return log.close();
+  }
+  try { appendFileSync(path, `${time} ${msg}\n`, { mode: 0o600 }); } catch (err) { console.error(`[build-logs] ${path}:`, err.message); }
+}
+
 function read(id, name) {
   let text;
   try { text = readFileSync(join(dirOf(id), name), 'utf8'); } catch { return []; }

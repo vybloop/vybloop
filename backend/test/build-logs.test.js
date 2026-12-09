@@ -1,7 +1,7 @@
 import './setup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hasToolsLog, openBuildLog, latestBuildLog, releaseBuildLog, searchBuildLogs } from '../src/build-logs.js';
+import { hasToolsLog, openBuildLog, latestBuildLog, releaseBuildLog, searchBuildLogs, noteBuildLog } from '../src/build-logs.js';
 import { mergeBuildLines, MAX_PAGE } from '../src/log-merge.js';
 import { parseLogLine } from '../src/runtime/k8s/stacks.js';
 
@@ -46,6 +46,22 @@ test('build logs: the latest of a kind, and whether it\'s still going', () => {
   r.close();
   assert.equal(latestBuildLog('l', 'release').running, false);
   assert.equal(latestBuildLog('l', 'dev'), null);
+});
+
+test('build logs: Loop\'s notes after a build (a sleep, a wake) go at the end of the latest, where the agent reads', () => {
+  // None yet: a log of its own.
+  noteBuildLog('n', 'dev', '[loop] Asleep', iso(0));
+  assert.deepEqual(latestBuildLog('n', 'dev').lines, [{ time: iso(0), msg: '[loop] Asleep' }]);
+  // After a Run: on that Run's log, which stays the latest build.
+  const d = openBuildLog('n', 'dev', null, T + 1000);
+  d.add('built', iso(1000));
+  noteBuildLog('n', 'dev', '[loop] Asleep', iso(2000)); // while it's open, through it
+  d.close();
+  noteBuildLog('n', 'dev', '[loop] Woke up', iso(3000));
+  assert.deepEqual(latestBuildLog('n', 'dev').lines.map(l => l.msg), ['built', '[loop] Asleep', '[loop] Woke up']);
+  assert.deepEqual(searchBuildLogs('n', { start: T + 2500, end: T + 60_000, q: 'woke' }).map(l => [l.kind, l.service, l.msg]), [['dev', '', '[loop] Woke up']]);
+  // Releases' logs are left alone.
+  assert.equal(latestBuildLog('n', 'release'), null);
 });
 
 test('build logs: capped in size and number', () => {
