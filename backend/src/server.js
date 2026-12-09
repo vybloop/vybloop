@@ -1778,13 +1778,12 @@ serveMetrics({
       clone: anyCloning,
     },
     // An agent Loop has no terminal of (nobody opened it since Loop started)
-    // shows only in its sandbox's API calls.
+    // shows only in its sandbox's API calls. Those pods are listed only while
+    // there may be one (leftPods), so asking runs no kubectl when idle.
     async lastOutput() {
-      const pods = (await runtime.listSessions()).filter(p => p.type === 'agent');
-      return Math.max(0, ...await Promise.all(pods.map(({ projectId }) => {
-        const session = sessions.get(sessionKey(projectId, 'agent'));
-        return session ? session.lastActivity() : lastActivity(projectId);
-      })));
+      const times = await Promise.all([...sessions].filter(([key]) => key.endsWith(':agent')).map(([, s]) => s.lastActivity()));
+      for (const { projectId, type } of await leftPods.find()) if (type === 'agent') times.push(lastActivity(projectId));
+      return Math.max(0, ...times);
     },
   }),
 });
