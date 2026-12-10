@@ -123,6 +123,10 @@ export const iconPencil = iconBase(svg`
   <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
 `);
 
+export const iconPaperclip = iconBase(svg`
+  <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+`);
+
 export const iconSend = iconBase(svg`
   <path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>
 `);

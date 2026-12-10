@@ -105,6 +105,8 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `GET` | `/api/projects/:id/shared-files/:file` | Serve one of those files. Images inline (attachment with `?download=1`); everything else always as an attachment named after the original file. |
 | `DELETE` | `/api/projects/:id/shared-files/:file` | Remove one entry (and its file). |
 | `DELETE` | `/api/projects/:id/shared-files` | Remove all of a project's. |
+| `POST` | `/api/projects/:id/attachments` | Give the agent a file, outside the repo (see "Giving the agent files"): the body is the file, with `Content-Length`; `?path=` its name or place in a dropped folder, `&batch=` the upload it belongs to (none: start one). Returns `{ batch, dir, path }`, as the sandbox sees them. 413 over 2 GB. |
+| `DELETE` | `/api/projects/:id/attachments/:batch` | Delete an upload (a cancelled one). |
 | `GET` | `/api/volumes` | List the stacks' named volumes: `{ name, createdAt, project, projectLabel, containers, inUse }`, `name` being `<project>_<volume>` (`projectLabel` is `null` when that project was deleted). |
 | `DELETE` | `/api/volumes/:name` | Delete a volume (its directory under `<state>/volumes/`). 409 while a running pod mounts it. |
 | `POST` | `/api/sandbox/restart` | Tear down all live agent/shell sessions so they respawn with the current image (the ☰ menu's **Restart all sandboxes**, on the home screen). |
@@ -294,6 +296,15 @@ Non-image files are only ever served as `Content-Disposition: attachment` with `
 The script is written to `/claudeconfig` rather than baked into `inner-container/Dockerfile` so changes to it need only a backend restart, not a sandbox rebuild. Changing the *system prompt* wording still needs the agent session to respawn (**Restart sandbox**), since it is part of the pod's command. The store used to live at `/claudeconfig/shared-images`; `installShareTool()` renames it on first start.
 
 Because the store is keyed by the opaque project id, workstreams get their own file list for free. `teardownProject()` calls `clearSharedFiles(id)` so deleting a project or workstream drops its files.
+
+### Giving the agent files — `backend/src/uploads.js`
+
+The other direction: the user hands the agent files without adding them to the project. Dropping files or folders on the agent's terminal, pasting a file there (a screenshot), or the paperclip in the phone's message bar uploads them (`POST /api/projects/:id/attachments`, one request per file, streamed) as one batch to `/claudeconfig/uploads/<projectId>/<batch>/`, which every sandbox of the project sees at that path, and then types `(uploaded file: <path>) ` (or `uploaded folder`, one per thing dropped) at the terminal's cursor, unsent, or into the phone's message. The shell's terminal takes them too, as bare paths.
+
+- **Names** are made safe to type (`safeRelPath()`): letters, digits and `._+-` stay, anything else becomes `_`, and no segment can be `..`, so paths never need quoting and can't leave the batch.
+- **Kept** per project: the 50 newest batches within 2 GiB (the newest always), none older than 30 days, pruned when a batch starts; `teardownProject()` calls `clearUploads(id)`. A request longer or shorter than its `Content-Length` leaves nothing; cancelling (the browser aborts, then `DELETE`s the batch) removes what was already sent.
+- **Paste**: the terminal container catches `paste` in the capture phase, before xterm. Files are uploaded unless the clipboard also has text other than their names: a spreadsheet's cells come with a picture of them and should paste as text, while a file copied in Finder comes with just its name.
+- **UI** (`_attachFiles()` in `loop-project-screen.js`): an overlay over the terminal while files are dragged over it, and a card with progress and **Cancel** once an upload takes more than 300 ms, or with the error. One at a time; refused until that terminal's sandbox is ready.
 
 ### GitHub authentication — `backend/src/git-auth.js` + `backend/src/git-credential-broker.js`
 

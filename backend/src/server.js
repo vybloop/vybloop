@@ -89,9 +89,10 @@ import {
   installShareTool, storeSharedFile, listSharedFiles, getSharedFile,
   deleteSharedFile, clearSharedFiles, sharedImageMime, recordShownView,
 } from './shared-files.js';
+import { storeUpload, deleteUploadBatch, clearUploads } from './uploads.js';
 import { startCredentialBroker } from './git-credential-broker.js';
 import { getGithubStatus, createRepo, listRepos, listRepoTargets, getCredentialForOwner, removeGithubInstallation } from './git-auth.js';
-import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX, MAX_SUMMARY_CHARS } from './sandbox-api.js';
+import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX, MAX_SUMMARY_CHARS, MAX_UPLOAD_BYTES } from './sandbox-api.js';
 import { authSettings, createAuth, sessionInfo } from './auth.js';
 import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
@@ -160,6 +161,7 @@ async function teardownProject(id, isRunning) {
   destroyWatcher(id);
   notifyProjectStopped(id);
   clearSharedFiles(id);
+  clearUploads(id);
   await runtime.cancelStackUp(id, getOrCreateBuffer(id));
   if (isRunning) {
     await runtime.stackDown(id, `/data/${id}/git`).catch(() => {});
@@ -1033,6 +1035,31 @@ app.delete('/api/projects/:id/shared-files', async (req, res) => {
   const project = await getProject(req.params.id);
   if (!project) return res.status(404).json({ error: 'not found' });
   clearSharedFiles(req.params.id);
+  res.json({ ok: true });
+});
+
+// Files the user gives the agent, outside the repo (uploads.js): one file per
+// request, its body the file. `batch` from the first answer groups a drop's
+// files; `path` is the file's place in the drop.
+app.post('/api/projects/:id/attachments', async (req, res) => {
+  const project = await getProject(req.params.id);
+  if (!project) return res.status(404).json({ error: 'not found' });
+  const size = Number(req.headers['content-length']);
+  if (!Number.isSafeInteger(size) || size < 0) return res.status(411).json({ error: 'Content-Length is required' });
+  if (size > MAX_UPLOAD_BYTES) return res.status(413).json({ error: 'That file is larger than 2 GB.' });
+  try {
+    res.json(await storeUpload(req.params.id, req, { batch: req.query.batch, path: req.query.path, size }));
+  } catch (err) {
+    // A cancelled upload is the browser hanging up: nothing to report.
+    if (!err.status && !req.destroyed) console.error(`[uploads] ${req.params.id}:`, err.message);
+    if (!res.headersSent) res.status(err.status || 500).json({ error: err.status ? err.message : 'The upload failed.' });
+  }
+});
+
+app.delete('/api/projects/:id/attachments/:batch', async (req, res) => {
+  const project = await getProject(req.params.id);
+  if (!project) return res.status(404).json({ error: 'not found' });
+  if (!deleteUploadBatch(req.params.id, req.params.batch)) return res.status(400).json({ error: 'unknown upload' });
   res.json({ ok: true });
 });
 

@@ -19,7 +19,7 @@ import { APPS, PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './
 import {
   iconPlay, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
-  iconBranch, iconChevron, iconPencil, iconSend, iconMore, iconPlus, iconTrash, iconClose,
+  iconBranch, iconChevron, iconPencil, iconPaperclip, iconSend, iconMore, iconPlus, iconTrash, iconClose,
   iconUndo, iconHistory, iconWarning
 } from './icons.js';
 import { Terminal } from '@xterm/xterm';
@@ -180,6 +180,13 @@ class LoopProjectScreen extends LitElement {
     // is null while a dropped folder is still being walked.
     _uploadProgress: { state: true },
     _uploadError: { state: true },
+    // Files given to the agent (or the shell), outside the repo: { kind, into,
+    // phase: 'collecting' | 'uploading' | 'error', name, done, total, loaded,
+    // totalBytes, error, shown }. `shown` once it has taken a moment, so a
+    // small file never flashes a card.
+    _attach: { state: true },
+    // 'agent' | 'shell' while files are dragged over that terminal.
+    _attachDrag: { state: true },
     _selectedFiles: { state: true },
     _lastSelectedFile: { state: true },
     _contextMenu: { state: true },
@@ -1741,6 +1748,87 @@ class LoopProjectScreen extends LitElement {
       transition: opacity 0.12s, transform 0.12s;
     }
     .mobile-input-send:disabled { opacity: 0.35; cursor: not-allowed; }
+    .mobile-input-attach {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--fg-2);
+      border: 1px solid var(--line-soft);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .mobile-input-attach:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    /* Files given to the agent: the drop target and the upload's card. */
+    .attach-drop {
+      position: absolute;
+      inset: 8px;
+      z-index: 12;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed var(--accent);
+      border-radius: 10px;
+      background: color-mix(in oklch, var(--bg-0, #000) 70%, transparent);
+      pointer-events: none;
+    }
+    .attach-drop-label {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--bg-1);
+      border: 1px solid var(--line-soft);
+      border-radius: 10px;
+      color: var(--fg-0);
+      font-size: 14px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+    }
+    .attach-drop-label svg { color: var(--accent); flex-shrink: 0; }
+    .attach-drop-note { color: var(--fg-2); font-size: 12px; margin-top: 2px; }
+    .attach-card {
+      position: absolute;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 11;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: min(420px, calc(100% - 32px));
+      box-sizing: border-box;
+      padding: 12px 14px;
+      background: var(--bg-1);
+      border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+      border-radius: 10px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+      animation: claude-link-in 140ms ease-out;
+    }
+    .attach-card.error { border-color: oklch(0.72 0.18 25 / 0.5); }
+    .attach-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .attach-title { color: var(--fg-0); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .attach-card.error .attach-title { color: var(--del); }
+    .attach-detail { color: var(--fg-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .attach-card.error .attach-detail { white-space: normal; }
+    .attach-bar { height: 4px; border-radius: 2px; background: var(--bg-3, rgba(255, 255, 255, 0.1)); overflow: hidden; }
+    .attach-bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+    .attach-bar.busy > div { width: 30%; animation: attach-busy 1.2s ease-in-out infinite; }
+    @keyframes attach-busy { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+    .attach-btn {
+      flex-shrink: 0;
+      padding: 5px 10px;
+      background: transparent;
+      color: var(--fg-1);
+      border: 1px solid var(--line-soft);
+      border-radius: var(--radius);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .attach-btn:hover { background: var(--bg-2); color: var(--fg-0); }
     .mobile-input-send:not(:disabled):active { transform: scale(0.93); }
 
     /* Context menu */
@@ -1984,6 +2072,9 @@ class LoopProjectScreen extends LitElement {
     this._uploading = false;
     this._uploadProgress = null;
     this._uploadError = null;
+    this._attach = null;
+    this._attachAbort = null;   // AbortController of the upload under way
+    this._attachDrag = null;
     this._selectedFiles = new Set();
     this._lastSelectedFile = null;
     this._contextMenu = null;  // null | { x, y, path, isDir }
@@ -2215,6 +2306,8 @@ class LoopProjectScreen extends LitElement {
     this._dismissOsc52();
     this._sharedFiles = [];
     this._lightbox = null;
+    this._cancelAttach();
+    this._attachDrag = null;
     this._selectedFiles = new Set();
     this._expandedDirs = new Set();
     this._searchResults = null;
@@ -2346,6 +2439,26 @@ class LoopProjectScreen extends LitElement {
     else { this._shellTerm = term; this._shellFit = fit; }
 
     this._attachTouchScroll(el, () => (isAgent ? this._term : this._shellTerm));
+
+    // A pasted file (a screenshot, a copied image or file) is uploaded and its
+    // path typed instead (_attachFiles). Not when the clipboard also holds
+    // other text: a spreadsheet's cells come with a picture of them, and
+    // should paste as text (a file copied in Finder comes with just its name).
+    // In the capture phase, so xterm never pastes it as well. The container
+    // outlives its terminal, hence the guard.
+    if (!el._attachPaste) {
+      el._attachPaste = true;
+      el.addEventListener('paste', (e) => {
+        const data = e.clipboardData;
+        const files = Array.from(data?.files ?? []);
+        if (!files.length) return;
+        const text = data.getData('text/plain').trim();
+        if (text && !text.split(/[\r\n]+/).every(line => files.some(f => f.name === line.trim()))) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._attachFiles(files.map(file => ({ file, dir: '' })), kind);
+      }, true);
+    }
 
     this._connectWs(kind);
   }
@@ -2863,9 +2976,11 @@ class LoopProjectScreen extends LitElement {
 
   // fetch() can't report upload progress, so this one goes through XHR.
   // Resolves with { ok, status, body } once the response arrives.
-  _postWithProgress(url, body, onProgress) {
+  _postWithProgress(url, body, onProgress, signal) {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(new Error('upload aborted')); return; }
       const xhr = new XMLHttpRequest();
+      signal?.addEventListener('abort', () => xhr.abort(), { once: true });
       xhr.open('POST', url);
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.upload.onprogress = e => onProgress(e.loaded);
@@ -2984,6 +3099,209 @@ class LoopProjectScreen extends LitElement {
       }
     }
     return items;
+  }
+
+  // Giving the agent files without adding them to the project
+  // (backend/src/uploads.js): drop them on its terminal, paste one (a
+  // screenshot), or attach them on a phone. They're uploaded as one batch to
+  // a directory every sandbox of the project sees, then their paths are typed
+  // at the terminal's cursor, or into the message being written on a phone
+  // (`into: 'input'`), for the user to finish and send. The shell's terminal
+  // takes them too, as bare paths. One at a time; the card over the terminal
+  // shows progress and cancels.
+
+  // Begins an attach. Its AbortController cancels it and tells it apart from
+  // a later one; the card shows only once it has taken a moment.
+  _startAttach(kind, into) {
+    const abort = new AbortController();
+    this._attachAbort = abort;
+    this._attach = { kind, into, phase: 'collecting', shown: false };
+    setTimeout(() => {
+      if (this._attachAbort === abort && this._attach) this._attach = { ...this._attach, shown: true };
+    }, 300);
+    return abort;
+  }
+
+  _cancelAttach() {
+    const abort = this._attachAbort;
+    this._attachAbort = null;
+    this._attach = null;
+    abort?.abort();
+  }
+
+  // Why files can't be given now, or null.
+  _attachRefusal(kind, into) {
+    if (into === 'terminal' && this._starts[kind]?.state !== 'ready') {
+      return `Wait for the ${kind === 'shell' ? 'shell' : 'agent'} to start, then try again.`;
+    }
+    return null;
+  }
+
+  _attachFailed(kind, into, error) {
+    this._attachAbort = null;
+    this._attach = { kind, into, phase: 'error', error, shown: true };
+  }
+
+  // `items` as for _uploadFiles: `{ file, dir }`, dir relative to what was
+  // dropped. Empty folders are left out.
+  async _attachFiles(items, kind, into = 'terminal', abort = null) {
+    if (!this.project) return;
+    if (!abort) {
+      if (this._attachAbort) return;
+      const refusal = this._attachRefusal(kind, into);
+      if (refusal) { this._attachFailed(kind, into, refusal); return; }
+      abort = this._startAttach(kind, into);
+    }
+    const files = items.filter(i => i.file);
+    if (!files.length) { this._attachFailed(kind, into, 'There were no files in that.'); return; }
+    const projectId = this.project.id;
+    const state = {
+      ...this._attach, phase: 'uploading', name: '', done: 0, total: files.length,
+      loaded: 0, totalBytes: files.reduce((n, { file }) => n + file.size, 0),
+    };
+    const update = changes => {
+      Object.assign(state, changes);
+      if (this._attachAbort === abort) this._attach = { ...state, shown: this._attach?.shown };
+    };
+    update({});
+    let batch = null;
+    const answers = [];
+    try {
+      for (const { file, dir } of files) {
+        const rel = dir ? `${dir}/${file.name}` : file.name;
+        update({ name: rel });
+        const url = `/api/projects/${projectId}/attachments?path=${encodeURIComponent(rel)}`
+          + (batch ? `&batch=${batch}` : '');
+        const base = state.loaded;
+        const res = await this._postWithProgress(url, file, sent => update({ loaded: base + sent }), abort.signal);
+        let answer = null;
+        try { answer = JSON.parse(res.body); } catch {}
+        if (!res.ok || !answer?.path) {
+          throw new Error(answer?.error || (res.status === 413 ? 'That file is too large.' : 'The upload failed.'));
+        }
+        batch = answer.batch;
+        answers.push(answer);
+        update({ loaded: base + file.size, done: state.done + 1 });
+      }
+    } catch (e) {
+      if (batch) fetch(`/api/projects/${projectId}/attachments/${batch}`, { method: 'DELETE' }).catch(() => {});
+      if (this._attachAbort !== abort) return;   // cancelled, or another project now
+      const name = files.length > 1 ? `${state.name}: ` : '';
+      this._attachFailed(kind, into, `${name}${e.message === 'network error' ? 'The connection to Loop was lost.' : e.message}`);
+      return;
+    }
+    if (this._attachAbort !== abort) {
+      fetch(`/api/projects/${projectId}/attachments/${batch}`, { method: 'DELETE' }).catch(() => {});
+      return;
+    }
+    this._attachAbort = null;
+    this._attach = null;
+    this._typeAttached(kind, into, this._attachedText(answers, kind));
+  }
+
+  // One entry per thing given, a file or a whole folder, each labelled for the
+  // agent so it knows what the user did; bare paths for the shell. The paths
+  // need no quoting (uploads.js keeps names to safe characters).
+  _attachedText(answers, kind) {
+    const tops = new Map();   // path -> whether it's a folder
+    for (const { dir, path } of answers) {
+      const [top, ...rest] = path.slice(dir.length + 1).split('/');
+      const full = `${dir}/${top}`;
+      tops.set(full, tops.get(full) || rest.length > 0);
+    }
+    if (kind === 'shell') return `${[...tops.keys()].join(' ')} `;
+    return `${[...tops].map(([path, folder]) => `(uploaded ${folder ? 'folder' : 'file'}: ${path})`).join(' ')} `;
+  }
+
+  _typeAttached(kind, into, text) {
+    if (into === 'input') {
+      const typed = this._mobileInput;
+      this._mobileInput = typed.trim() ? `${typed.replace(/\s*$/, ' ')}${text}` : text;
+      this.updateComplete.then(() => this.shadowRoot.querySelector('.mobile-input-textarea')?.focus());
+      return;
+    }
+    const term = kind === 'shell' ? this._shellTerm : this._term;
+    term?.paste(text);
+    term?.focus();
+  }
+
+  _onTermDragOver(e, kind) {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (this._attachDrag !== kind) this._attachDrag = kind;
+  }
+
+  _onTermDragLeave(e) {
+    if (!e.currentTarget.contains(e.relatedTarget)) this._attachDrag = null;
+  }
+
+  _onTermDrop(e, kind) {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    this._attachDrag = null;
+    if (this._attachAbort) return;
+    const refusal = this._attachRefusal(kind, 'terminal');
+    if (refusal) { this._attachFailed(kind, 'terminal', refusal); return; }
+    // As in _onTreeDrop: folders only come as entries, taken before returning.
+    const entries = Array.from(e.dataTransfer.items ?? [])
+      .filter(item => item.kind === 'file')
+      .map(item => item.webkitGetAsEntry?.())
+      .filter(Boolean);
+    const files = Array.from(e.dataTransfer.files);
+    const abort = this._startAttach(kind, 'terminal');
+    const items = entries.length
+      ? this._collectDroppedEntries(entries)
+      : Promise.resolve(files.map(file => ({ file, dir: '' })));
+    items
+      .then(found => { if (this._attachAbort === abort) this._attachFiles(found, kind, 'terminal', abort); })
+      .catch(err => { if (this._attachAbort === abort) this._attachFailed(kind, 'terminal', err.message); });
+  }
+
+  // The phone's attach button's file picker: its files into the message.
+  _onAttachPicked(e) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';   // picking the same file again still fires `change`
+    if (files.length) this._attachFiles(files.map(file => ({ file, dir: '' })), this._activeTab === 'shell' ? 'shell' : 'agent', 'input');
+  }
+
+  _renderAttach(kind) {
+    const a = this._attach?.kind === kind && this._attach.shown ? this._attach : null;
+    const drop = this._attachDrag === kind;
+    if (!a && !drop) return '';
+    const pct = a?.phase === 'uploading' && a.totalBytes ? Math.round((a.loaded / a.totalBytes) * 100) : null;
+    return html`
+      ${drop ? html`
+        <div class="attach-drop">
+          <div class="attach-drop-label">
+            ${iconPaperclip}
+            <div>
+              ${this._attachAbort ? html`<div>Wait for the upload under way to finish.</div>` : html`
+                <div>${kind === 'shell' ? 'Drop to upload, and type the path in the shell' : 'Drop to give the agent these files'}</div>
+                <div class="attach-drop-note">They aren't added to the project.</div>`}
+            </div>
+          </div>
+        </div>` : ''}
+      ${a ? html`
+        <div class="attach-card ${a.phase === 'error' ? 'error' : ''}" role=${a.phase === 'error' ? 'alert' : 'status'}>
+          ${a.phase === 'error' ? html`
+            <div class="attach-body">
+              <div class="attach-title">Couldn't upload</div>
+              <div class="attach-detail">${a.error}</div>
+            </div>
+            <button class="attach-btn" @click=${() => { this._attach = null; }}>Dismiss</button>
+          ` : html`
+            <div class="attach-body">
+              <div class="attach-title">${a.phase === 'collecting' ? 'Getting the files ready…'
+                : a.total === 1 ? `Uploading ${a.name}` : `Uploading ${Math.min(a.done + 1, a.total)} of ${a.total}`}</div>
+              <div class="attach-bar ${pct === null ? 'busy' : ''}"><div style=${pct === null ? '' : `width:${pct}%`}></div></div>
+              ${a.phase === 'uploading' ? html`<div class="attach-detail">
+                ${this._formatSize(a.loaded)} of ${this._formatSize(a.totalBytes)}${a.total > 1 ? html` · ${a.name}` : ''}</div>` : ''}
+            </div>
+            <button class="attach-btn" @click=${() => this._cancelAttach()}>Cancel</button>
+          `}
+        </div>` : ''}
+    `;
   }
 
   async _moveItems(fromPaths, toDir) {
@@ -5976,9 +6294,13 @@ class LoopProjectScreen extends LitElement {
             ${page !== 'work' ? html`<button class="icon-btn-bar" aria-label="Hide the agent" title="Hide the agent" @click=${() => this._dockAgent(false)}>${iconClose}</button>` : ''}
           </div>
 
-          <div class="terminal-body" style="display:${this._activeTab === 'agent' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative">
+          <div class="terminal-body" style="display:${this._activeTab === 'agent' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative"
+            @dragover=${e => this._onTermDragOver(e, 'agent')}
+            @dragleave=${e => this._onTermDragLeave(e)}
+            @drop=${e => this._onTermDrop(e, 'agent')}>
             <div id="xterm-container"></div>
             ${this._renderStart('agent')}
+            ${this._renderAttach('agent')}
             ${this._claudeLink ? html`
               <div class="claude-link-toast">
                 <span class="claude-link-icon">${iconExternal}</span>
@@ -5996,9 +6318,13 @@ class LoopProjectScreen extends LitElement {
             ` : ''}
             ${this._renderOsc52Toast('agent')}
           </div>
-          <div class="terminal-body" style="display:${this._activeTab === 'shell' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative">
+          <div class="terminal-body" style="display:${this._activeTab === 'shell' ? 'flex' : 'none'};padding:0;overflow:hidden;position:relative"
+            @dragover=${e => this._onTermDragOver(e, 'shell')}
+            @dragleave=${e => this._onTermDragLeave(e)}
+            @drop=${e => this._onTermDrop(e, 'shell')}>
             <div id="xterm-shell-container"></div>
             ${this._renderStart('shell')}
+            ${this._renderAttach('shell')}
             ${this._renderOsc52Toast('shell')}
           </div>
           ${this._narrow && this._activeTab === 'changes' ? this._renderSidebar(true) : ''}
@@ -6054,6 +6380,9 @@ class LoopProjectScreen extends LitElement {
         ${this._inputOpen ? html`
           <div class="mobile-input-backdrop" @click=${() => this._inputOpen = false}></div>
           <div class="mobile-input-bar">
+            <button class="mobile-input-attach" aria-label="Attach files" title="Attach files"
+              ?disabled=${!!this._attachAbort} @click=${() => this.shadowRoot.querySelector('.attach-input')?.click()}>${iconPaperclip}</button>
+            <input class="attach-input" type="file" multiple hidden @change=${e => this._onAttachPicked(e)}>
             <textarea
               class="mobile-input-textarea"
               placeholder="Send a message…"
