@@ -5,12 +5,19 @@
 //
 // busy: what a restart would break or disturb right now: agent (one is
 // working), build (an image is being built), app (a stack is starting), deploy,
-// start (a sandbox is starting), clone, request (a change or an upload).
+// start (a sandbox is starting), clone, agents (the agent CLIs are being
+// installed), request (a change or an upload).
 // quietSeconds: since someone last used Loop or an agent printed something, at
 // most since Loop started. An open page is not use: pages report clicks and
 // keys (POST /api/active), and what they poll doesn't count.
 let lastUse = 0;
-export function noteUse(at = Date.now()) { if (at > lastUse) lastUse = at; }
+const useListeners = [];
+// fn(at) at every use: keep it cheap, it runs on every key typed.
+export function onUse(fn) { useListeners.push(fn); }
+export function noteUse(at = Date.now()) {
+  if (at > lastUse) lastUse = at;
+  for (const fn of useListeners) fn(at);
+}
 
 // Whether terminal input was typed. Not what a page or its terminal sends by
 // itself: the redraw (Ctrl-L) at each connection, focus reports, and answers to

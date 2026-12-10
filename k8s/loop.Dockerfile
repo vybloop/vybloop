@@ -48,7 +48,6 @@ COPY backend/package*.json ./
 COPY backend/src ./src
 COPY backend/tmux.conf ./
 COPY --from=frontend-builder /build/dist ./public
-COPY inner-container/ ./inner-container/
 
 ENV GIT_CONFIG_GLOBAL=/claudeconfig/gitconfig \
     HOME=/root

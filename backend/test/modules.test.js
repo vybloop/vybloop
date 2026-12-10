@@ -17,7 +17,7 @@ test('runtime modules load and implement the interface', async () => {
     'capabilities', 'sessionCommand', 'destroySessions', 'listSessions', 'describeSandbox', 'sandboxApiUrl', 'setStackAccess', 'releaseUp', 'releaseDown', 'releaseState', 'releasePorts', 'releaseLogs', 'setReleaseAccess',
     'prepareStackUp', 'stackUp', 'cancelStackUp', 'stackDown', 'stackPorts', 'stackRunning',
     'logStackState', 'followStackLogs', 'listVolumes', 'removeVolume', 'pruneStorage',
-    'agentVersions', 'installAgents',
+    'agentVersions', 'agentInstalls', 'installAgents',
   ]) {
     assert.equal(typeof runtime[fn], 'function', `runtime.${fn}`);
   }

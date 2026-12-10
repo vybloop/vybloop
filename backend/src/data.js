@@ -1186,7 +1186,7 @@ if (config.gitName || config.gitEmail) applyGitAuthor(config.gitName, config.git
 // log history (LOOP_LOGS_URL, log-history.js).
 export function getConfig() {
   const { githubPat: _, ...rest } = config;
-  return { ...rest, agentCli: getAgentCli(), agents: AGENT_CLIS, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL, logHistory: !!process.env.LOOP_LOGS_URL, stackSleep: process.env.LOOP_STACK_SLEEP === '1' };
+  return { ...rest, agentCli: getAgentCli(), agents: AGENT_CLIS, hostPorts: process.env.LOOP_HOST_PORTS !== '0', resourceHistory: !!process.env.LOOP_METRICS_URL, logHistory: !!process.env.LOOP_LOGS_URL, stackSleep: process.env.LOOP_STACK_SLEEP === '1', agentUpdateHours: Number(process.env.LOOP_AGENT_UPDATE_HOURS || 24) };
 }
 
 // The effective IANA zone for the sandbox containers. An empty/unset value

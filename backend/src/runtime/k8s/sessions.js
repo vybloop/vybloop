@@ -443,7 +443,11 @@ export async function listSessions() {
   const pods = await listPods(selector({ 'loop.instance': instance.name, 'loop.kind': 'session' }));
   return pods
     .filter(p => !p.metadata.deletionTimestamp)
-    .map(p => ({ projectId: p.metadata.labels['loop.project'], type: p.metadata.labels['loop.session'] }));
+    .map(p => ({
+      projectId: p.metadata.labels['loop.project'],
+      type: p.metadata.labels['loop.session'],
+      startedAt: Date.parse(p.metadata.creationTimestamp),
+    }));
 }
 
 // wait: return once the pods are gone (and what they counted for is free).

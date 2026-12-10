@@ -16,6 +16,7 @@
 #   versions/<id>/agy/    Antigravity's binary, which isn't on npm
 #   versions/<id>/bin/    wrappers that run each CLI on the bundled Node
 #   versions/<id>/versions.json
+#   versions/<id>/current-since  when it became current (UTC, like <id>)
 #   current -> versions/<id>     swapped atomically once an install succeeds
 #   bin -> current/bin
 #
@@ -113,12 +114,19 @@ fi
 trap - EXIT
 ln -sfn "versions/$ID" "$ROOT/current.tmp"
 mv -T "$ROOT/current.tmp" "$ROOT/current"
+date -u +%Y%m%d%H%M%S > "$V/current-since"
 [ -L "$ROOT/bin" ] || ln -sfn current/bin "$ROOT/bin"
 
-# Keep the new install and the one before it — the backend restarts every
-# session after an update, so nothing should still be running anything older.
-ls -1 "$ROOT/versions" | sort -r | tail -n +3 | while read -r old; do
-  rm -rf "$ROOT/versions/$old"
+# Remove the installs no sandbox can be running. KEEP_FROM is the oldest one a
+# running sandbox may use (the backend works it out: agent-toolchain.js); without
+# it, keep the new install and the one before it, as after an update that
+# restarts every sandbox. An install without versions.json never finished.
+KEEP=${KEEP_FROM:-$(for d in $(ls -1 "$ROOT/versions" | sort -r); do [ -e "$ROOT/versions/$d/versions.json" ] && echo "$d"; done | sed -n 2p)}
+ls -1 "$ROOT/versions" | while read -r old; do
+  [ "$old" = "$ID" ] && continue
+  if [ ! -e "$ROOT/versions/$old/versions.json" ] || { [ -n "$KEEP" ] && [ "$old" -lt "$KEEP" ] 2>/dev/null; }; then
+    rm -rf "$ROOT/versions/$old"
+  fi
 done
 
 cat "$V/versions.json"

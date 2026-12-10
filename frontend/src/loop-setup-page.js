@@ -4,6 +4,10 @@ import './loop-volumes-dialog.js';
 import { offered, agentId, versionList } from './agents.js';
 import { tabBar, viewStyles } from './project-views.js';
 
+// What the Setup page says about updates Loop makes by itself (agent-toolchain.js).
+const autoUpdate = hours => !(hours > 0) ? ''
+  : ` Loop also updates them by itself ${hours === 24 ? 'once a day' : `every ${hours} hours`}; running agents get the new version when they next start.`;
+
 // The Setup page: the agent CLI of this project or workstream, updating the
 // CLIs, restarting its sandbox; the sandbox's tools; dev's volumes.
 class LoopSetupPage extends LitElement {
@@ -141,7 +145,7 @@ class LoopSetupPage extends LitElement {
         ${this._renderNote('cli')}
       </fieldset>
       <div class="item">
-        <div><h2>Update the agents</h2><span class="muted">Gets the latest version of every agent, for all projects. Restarts running agents.</span>${this._renderNote('update')}</div>
+        <div><h2>Update the agents</h2><span class="muted">Gets the latest version of every agent, for all projects. Restarts running agents.${autoUpdate(this.config?.agentUpdateHours)}</span>${this._renderNote('update')}</div>
         <button class="btn" ?disabled=${!!this._busy} @click=${this._update}>${this._busy === 'update' ? 'Updating…' : 'Update'}</button>
       </div>
       <div class="item">

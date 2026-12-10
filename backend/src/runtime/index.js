@@ -20,8 +20,8 @@
 //       done()
 //   destroySessions({ projectId, type, wait }) — after the PTYs are destroyed, remove
 //       anything that outlives them. Either field may be omitted (= all).
-//   listSessions() -> [{ projectId, type }]: the sandboxes that exist, attached
-//       to a PTY or not
+//   listSessions() -> [{ projectId, type, startedAt }]: the sandboxes that exist,
+//       attached to a PTY or not (startedAt: when the sandbox was made, ms)
 //   listRunning() -> { items: [{ kind: agent | shell | dev | release |
 //       buildkit, projectId, state, startedAt, uses }], limits: [{ resource,
 //       used, limit }] } — uses: { resource: n }; resources are limits.memory,
@@ -63,7 +63,10 @@
 //   removeVolume(name) — throws with .status 400/409 for a refusal
 //   pruneStorage({ repoPaths, isLiveProject })
 // Agent CLIs
-//   agentVersions() -> { id, claude, codex, copilot, antigravity, node } | null; installAgents() -> versions
+//   agentVersions() -> { id, claude, codex, copilot, antigravity, node } | null: the current install
+//   agentInstalls() -> [{ id, since }]: the finished installs, oldest first (since: when it became current, ms)
+//   installAgents({ keepFrom }) -> versions: install the latest, make it current, and remove
+//       the installs older than keepFrom (without it: all but the one before)
 import k8s from './k8s/index.js';
 
 export const runtime = k8s;

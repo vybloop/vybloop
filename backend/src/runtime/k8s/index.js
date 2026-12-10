@@ -4,7 +4,7 @@
 import { getJson } from './kubectl.js';
 import { capabilities, setCapabilities, sessionCommand, destroySessions, listSessions, sessionOutOfMemory } from './sessions.js';
 import { describeSandbox, pruneSandboxImages } from './sandbox.js';
-import { agentVersions, installAgents } from './agents.js';
+import { agentVersions, agentInstalls, installAgents } from './agents.js';
 import * as stacks from './stacks.js';
 import { stackSleep, stackWake, stackAsleep } from './stack-sleep.js';
 import { releaseUp, releaseDown, releaseState, releasePorts, releaseLogs, setReleaseAccess } from './releases.js';
@@ -91,5 +91,6 @@ export default {
     }
   },
   agentVersions,
+  agentInstalls,
   installAgents,
 };

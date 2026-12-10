@@ -7,7 +7,7 @@ import { dirname, join, extname } from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { TerminalSession, DirectSession } from './terminal-session.js';
 import { sessionSpec, installAgentConfigs, setSandboxApi } from './agent-cli.js';
-import { agentsReady, ensureAgents, updateAgents } from './agent-toolchain.js';
+import { agentsReady, ensureAgents, updateAgents, updateAgentsWhenDue, agentsInstalling } from './agent-toolchain.js';
 import { runtime } from './runtime/index.js';
 import { stackPlan } from './runtime/k8s/stack-plan.js';
 import { isTranslateError } from './runtime/k8s/compose.js';
@@ -105,7 +105,7 @@ import { createMemoryNotices } from './memory-notices.js';
 import { createStartStatus, followStart, CLOSE_STOPPED, CLOSE_FAILED, TOOLS_FAILED } from './session-start.js';
 import { createMakeRoom, mayStop } from './make-room.js';
 import { metrics, serveMetrics } from './metrics.js';
-import { createActivity, noteUse, trackUse, typed } from './activity.js';
+import { createActivity, noteUse, onUse, trackUse, typed } from './activity.js';
 import {
   initReleases, deployRelease, stopRelease, releaseSummary, releaseLog, releaseBuild, getReleaseEnv, setReleaseEnv, anyDeploying } from './releases.js';
 import { idleMinutes, attachedIdleMinutes, startIdleReaper, unattachedPods, noteActivity, lastActivity, forgetActivity } from './idle-reaper.js';
@@ -1806,6 +1806,8 @@ writeAgentIndex();
 // First start (or the volume was removed): install the agent CLIs in the
 // background; sessions opened meanwhile wait for it in getOrCreateSession.
 ensureAgents();
+// And keep them up to date, when Loop is used (agent-toolchain.js).
+onUse(() => { updateAgentsWhenDue(); });
 
 // Reclaim runtime storage, at startup and then daily: sandbox images no project
 // uses any more (edited fragments, deleted projects), then deleted projects'
@@ -1840,6 +1842,7 @@ serveMetrics({
       deploy: anyDeploying,
       start: () => creating.size > 0 || startStatus.anyStarting(),
       clone: anyCloning,
+      agents: agentsInstalling,
     },
     // An agent Loop has no terminal of (nobody opened it since Loop started)
     // shows only in its sandbox's API calls. Those pods are listed only while

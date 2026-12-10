@@ -1,14 +1,14 @@
 // The agent CLIs under k8s: `<state>/agents` on the host, mounted read-only at
 // /opt/loop in every sandbox (Loop's own pod sees it at /state/agents). Installs
-// run inner-container/install-agents.sh in a one-off pod with it writable.
-import { readFileSync } from 'fs';
+// run install-agents.sh (beside this file) in a one-off pod with it writable.
+import { readFileSync, readdirSync, existsSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { kubectl, getOrNull } from './kubectl.js';
 import { instance, podStorage, storageAffinity, imagePullSecrets, runtimeClass } from './instance.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const INSTALL_SCRIPT = join(__dirname, '../../../inner-container/install-agents.sh');
+const INSTALL_SCRIPT = join(__dirname, 'install-agents.sh');
 const POD = 'loop-install-agents';
 
 export async function agentVersions() {
@@ -19,9 +19,26 @@ export async function agentVersions() {
   }
 }
 
+// An install's id, or when it became current, as a time: UTC YYYYMMDDHHMMSS.
+const idTime = id => Date.UTC(+id.slice(0, 4), +id.slice(4, 6) - 1, +id.slice(6, 8), +id.slice(8, 10), +id.slice(10, 12), +id.slice(12, 14));
+
+// The finished installs, oldest first: { id, since }, since being when it
+// became current (installs from before that was recorded: when it started).
+export async function agentInstalls() {
+  const dir = `${instance.stateRoot}/agents/versions`;
+  let ids;
+  try { ids = readdirSync(dir); } catch { return []; }
+  return ids.filter(id => /^\d{14}$/.test(id) && existsSync(join(dir, id, 'versions.json'))).sort().map(id => {
+    let since = id;
+    try { since = readFileSync(join(dir, id, 'current-since'), 'utf8').trim(); } catch {}
+    return { id, since: idTime(/^\d{14}$/.test(since) ? since : id) };
+  });
+}
+
 const agentStorage = podStorage([{ path: '/state/agents', name: 'agents', mountPath: '/opt/loop', create: true }]);
 
-export async function installAgents() {
+// keepFrom: the oldest install to keep (install-agents.sh).
+export async function installAgents({ keepFrom } = {}) {
   await kubectl(['delete', 'pod', POD, '--ignore-not-found', '--wait=true'], { timeout: 120_000 });
   await kubectl(['create', '-f', '-'], {
     input: {
@@ -38,6 +55,7 @@ export async function installAgents() {
           name: 'install',
           image: instance.baseImage,
           command: ['sh', '-c', readFileSync(INSTALL_SCRIPT, 'utf8')],
+          env: keepFrom ? [{ name: 'KEEP_FROM', value: keepFrom }] : [],
           volumeMounts: agentStorage.volumeMounts,
         }],
         volumes: agentStorage.volumes,
