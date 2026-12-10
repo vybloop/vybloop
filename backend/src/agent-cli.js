@@ -140,11 +140,14 @@ const AGENT_SPECS = {
   // The container is already the sandbox, so Codex's own sandbox and approval
   // prompts would only get in the way — bypassing them is the Codex equivalent
   // of --dangerously-skip-permissions above. Hooks not yet trusted by hand are
-  // skipped without the second flag, Loop's included.
+  // skipped without the second flag, Loop's included. Its own updater can't
+  // replace the CLI on the read-only volume, so it would offer the same update
+  // at every start: updates go through Loop's "Update agent CLIs" instead.
   codex: (projectId, caps, opts) => ({
     env: { CODEX_HOME, ...commonEnv(projectId), ...startNote(opts) },
     passEnv: ['OPENAI_API_KEY'],
-    argv: ['sh', START_SCRIPT, 'codex', ...(opts?.resume ? ['resume', opts.resume] : []),
+    argv: ['sh', START_SCRIPT, 'codex', '-c', 'check_for_update_on_startup=false',
+      ...(opts?.resume ? ['resume', opts.resume] : []),
       '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust'],
   }),
   copilot: (projectId, caps, opts) => ({

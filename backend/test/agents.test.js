@@ -17,7 +17,7 @@ const ID = '0b9c11aa-0000-4000-8000-000000000001';
 test('each agent resumes its conversation its own way', () => {
   const argv = id => sessionSpec('agent', id, {}, { resume: ID }).argv.join(' ');
   assert.match(argv('demo'), new RegExp(`^claude .* --resume ${ID}$`, 's'));
-  assert.match(argv('cx'), new RegExp(` codex resume ${ID} --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust$`));
+  assert.match(argv('cx'), new RegExp(` codex -c check_for_update_on_startup=false resume ${ID} --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust$`));
   assert.match(argv('cp'), new RegExp(` copilot --allow-all --resume=${ID}$`));
   assert.match(argv('ag'), new RegExp(` agy --dangerously-skip-permissions --conversation ${ID}$`));
   for (const [id, cli] of [['demo', 'claude'], ['cx', 'codex'], ['cp', 'copilot'], ['ag', 'antigravity']]) {
