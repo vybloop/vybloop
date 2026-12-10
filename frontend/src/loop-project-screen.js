@@ -2326,11 +2326,11 @@ class LoopProjectScreen extends LitElement {
         navigator.clipboard.writeText(term.getSelection()).catch(() => {});
         return false;
       }
-      // ctrl+v: read from clipboard and paste into terminal
-      if (e.type === 'keydown' && e.ctrlKey && e.key === 'v') {
-        navigator.clipboard.readText().then(text => term.paste(text)).catch(() => {});
-        return false;
-      }
+      // ctrl+v: let the browser paste. Returning false only stops xterm
+      // sending ^V; the keydown's default still fires a paste event, which
+      // xterm handles itself. (Reading the clipboard here as well pasted
+      // twice once the browser allowed clipboard reads.)
+      if (e.type === 'keydown' && e.ctrlKey && e.key === 'v') return false;
       return true;
     });
 
