@@ -498,7 +498,20 @@ class LoopProjectScreen extends LitElement {
     .summary-dot.unsaved { background: var(--mod); }
     .summary-dot.conflict { background: var(--del); }
     .summary-state { font-weight: 600; font-size: 14px; }
-    .summary-when { margin-left: auto; color: var(--fg-2); font-size: 12px; white-space: nowrap; }
+    .summary-head { display: flex; flex-direction: column; gap: 2px; }
+    .summary-when { padding-left: 16px; color: var(--fg-2); font-size: 12px; }
+    .summary-files {
+      padding: 0;
+      border: none;
+      background: none;
+      color: var(--fg-1);
+      font: inherit;
+      text-decoration: underline;
+      text-decoration-color: var(--line);
+      text-underline-offset: 2px;
+      cursor: pointer;
+    }
+    .summary-files:hover { color: var(--accent); text-decoration-color: currentColor; }
     .summary-card {
       display: flex;
       flex-direction: column;
@@ -4878,10 +4891,14 @@ class LoopProjectScreen extends LitElement {
     const publish = rs?.hasUpstream === false;
     return html`
       <div class="summary">
-        <div class="summary-status">
-          <span class="summary-dot ${state}"></span>
-          <span class="summary-state">${state === 'conflict' ? 'Merge conflict' : state === 'unsaved' ? 'Unsaved changes' : 'All changes saved'}</span>
-          ${state === 'unsaved' && latest ? html`<span class="summary-when">since ${this._formatVersionTime(latest.time)}</span>` : ''}
+        <div class="summary-head">
+          <div class="summary-status">
+            <span class="summary-dot ${state}"></span>
+            <span class="summary-state">${state === 'conflict' ? 'Merge conflict' : state === 'unsaved' ? 'Unsaved changes' : 'All changes saved'}</span>
+          </div>
+          ${state === 'unsaved' ? html`<div class="summary-when">
+            <button class="summary-files" title="See them in Files &amp; Git" @click=${() => this._setSidebarMode('git')}>${this._files.length} ${this._files.length === 1 ? 'file' : 'files'} changed</button>${latest ? ` since ${this._formatVersionTime(latest.time)}` : ''}
+          </div>` : ''}
         </div>
 
         ${state === 'unsaved' ? html`

@@ -49,7 +49,7 @@ survives reloads and Loop restarts, and every open page sees the same text
 
 | State | When | Shows |
 |---|---|---|
-| Unsaved changes | uncommitted changes | amber dot, "Unsaved changes, since <last save>"; the Description; **Save**, **Undo changes** |
+| Unsaved changes | uncommitted changes | amber dot, "Unsaved changes"; under it "<n> files changed since <last save>" (the count opens Files & Git; shown before the agent has described anything); the Description; **Save**, **Undo changes** |
 | No changes | clean working tree | green dot, "All changes saved"; an empty state: "No changes since your last save" |
 | Merge conflict | any file unmerged (`git status`: `U`, `AA`, `DD`) | red dot, "Merge conflict"; "Your changes clash with changes from GitHub. Switch to the Files & Git view, or ask the agent to fix the merge conflict." with **Ask the agent to fix it** and **Open Files & Git**; Sync disabled |
 
