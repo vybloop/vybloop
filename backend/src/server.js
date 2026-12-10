@@ -189,6 +189,7 @@ const memoryNotices = createMemoryNotices({ broadcast: broadcastEvent });
 app.use(API_PREFIX, sandboxApiRouter({
   key: sandboxKey,
   onRequest: projectId => noteActivity(projectId),
+  onCall: metrics.sandboxCall,
   onEvent: (projectId, event, { session, cli }) => {
     if (session) setAgentSession(projectId, session, cli);
     if (event === 'agent-done') broadcastAgentDone(projectId);
@@ -204,7 +205,14 @@ app.use(API_PREFIX, sandboxApiRouter({
   // Same answer as the socket broker gives: the instance's GitHub access for
   // that owner. The token only proves the caller is one of this instance's
   // sandboxes; an instance belongs to one user, whose repos they all work on.
-  getCredential: (projectId, { owner }) => getCredentialForOwner(owner),
+  // A lookup that failed (not one that found nothing) throws, so it counts as
+  // an error; the sandbox gets {} either way.
+  getCredential: async (projectId, { owner }) => {
+    let failed = null;
+    const cred = await getCredentialForOwner(owner, { onError: (err) => { failed = err; } });
+    if (!cred && failed) throw failed;
+    return cred;
+  },
   onWorkspaceChanged: (projectId, { git }) => notifyWorkspaceChanged(projectId, { git }),
   onSummary: async (projectId, text) => {
     const summary = await setAgentSummary(projectId, text);
@@ -650,6 +658,7 @@ const agentAccess = createAgentAccess({
   resourceHistory, getProject, getAgentAccess, setAgentAccess,
   agentSession: getAgentSession,
   broadcast: broadcastEvent,
+  onDecision: metrics.accessDecision,
 });
 app.get('/api/projects/:id/agent-access', async (req, res) => {
   if (!await getProject(req.params.id)) return res.status(404).json({ error: 'no such project' });

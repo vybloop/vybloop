@@ -46,6 +46,23 @@ test('failures are there at 0 from the start, and leave no times', () => {
   for (const line of text.trim().split('\n')) assert.match(line, /^(# (HELP|TYPE) \w+ .+|\w+(\{(\w+="[\w.+]+",?)+\})? [\d.e+]+)$/);
 });
 
+test('sandbox API calls: by call and outcome, in quick buckets; access decisions', () => {
+  const m = createMetrics();
+  for (const s of ['loop_sandbox_api_calls_total{call="git_credential",outcome="error"}', 'loop_sandbox_api_calls_total{call="logs",outcome="unavailable"}',
+    'loop_agent_access_decisions_total{decision="timeout"}']) assert.equal(value(m.render(), s), 0, s);
+  assert.equal(value(m.render(), 'loop_sandbox_api_calls_total{call="event",outcome="none"}'), undefined, 'only the outcomes a call can have');
+  m.sandboxCall('logs', 'ok', 0.03);
+  m.sandboxCall('logs', 'ok', 40);
+  m.sandboxCall('/etc/passwd', 'weird', 1);
+  m.accessDecision('deny');
+  const text = m.render();
+  assert.equal(value(text, 'loop_sandbox_api_calls_total{call="logs",outcome="ok"}'), 2);
+  assert.equal(value(text, 'loop_sandbox_api_calls_total{call="other",outcome="error"}'), 1, 'nothing the caller chose becomes a label');
+  assert.equal(value(text, 'loop_sandbox_api_call_seconds_bucket{call="logs",le="0.05"}'), 1);
+  assert.equal(value(text, 'loop_sandbox_api_call_seconds_bucket{call="logs",le="60"}'), 2);
+  assert.equal(value(text, 'loop_agent_access_decisions_total{decision="deny"}'), 1);
+});
+
 test('why something did not start', () => {
   assert.deepEqual([
     Object.assign(new Error(), { cancelled: true }), Object.assign(new Error(), { quota: true }), capacityError(),

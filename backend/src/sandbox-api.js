@@ -78,8 +78,22 @@ export function verifyToken(key, token) {
   return projectId;
 }
 
+// What each path is called in onCall's reports.
+const CALL_OF = {
+  '/events': 'event', '/files': 'show_file', '/show': 'show_view', '/git-credential': 'git_credential',
+  '/workspace-changed': 'workspace_changed', '/summary': 'summary', '/memory-kill': 'memory_kill',
+  '/app-logs': 'logs', '/app-metrics': 'metrics',
+};
+// How a call ended, from its status when the handler didn't say.
+const outcomeOfStatus = status => (status < 400 ? 'ok' : status === 401 ? 'unauthorized' : status === 403 ? 'denied'
+  : status === 404 ? 'off' : status < 500 ? 'usage' : status === 502 ? 'unavailable' : 'error');
+
 // The Express router. Handlers (all may be async):
 //   onRequest(projectId)                        optional; on every authenticated request
+//   onCall(call, outcome, seconds)              optional; every request once answered (or
+//                                               'gone', when the caller hung up first): which
+//                                               call (CALL_OF, logs_build, other) and how it
+//                                               ended (outcomeOfStatus, or what the handler set)
 //   onEvent(projectId, event, { session, cli })   the conversation's id and whose it is
 //   storeFile(projectId, readable, { name, caption, size }) -> entry | null
 //   showView(projectId, { what, kind, range, q, name, caption })   throws with .status 400
@@ -88,9 +102,23 @@ export function verifyToken(key, token) {
 //   onSummary(projectId, text) -> { applied }   optional
 //   onMemoryKill(projectId, { session: agent | shell, name, processes, bytes, used, limit })
 //   appLogs(projectId, body), appMetrics(projectId, body)   optional; errors
-//                                               with .status are answered with it
-export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView, getCredential, onWorkspaceChanged, onSummary, onMemoryKill, appLogs, appMetrics }) {
+//                                               with .status are answered with it, and their
+//                                               .outcome, if any, is what onCall gets
+export function sandboxApiRouter({ key, onRequest, onCall, onEvent, storeFile, showView, getCredential, onWorkspaceChanged, onSummary, onMemoryKill, appLogs, appMetrics }) {
   const router = express.Router();
+
+  if (onCall) {
+    router.use((req, res, next) => {
+      const begun = Date.now();
+      const path = req.path;
+      res.on('close', () => {
+        const call = path === '/app-logs' && req.body?.build === true ? 'logs_build' : CALL_OF[path] ?? 'other';
+        const outcome = res.writableFinished ? res.locals.outcome ?? outcomeOfStatus(res.statusCode) : 'gone';
+        try { onCall(call, outcome, (Date.now() - begun) / 1000); } catch (err) { console.error('[sandbox-api] onCall:', err.message); }
+      });
+      next();
+    });
+  }
 
   router.use((req, res, next) => {
     const auth = req.get('authorization') || '';
@@ -145,11 +173,14 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView,
     const host = String(req.body?.host || '');
     const owner = String(req.body?.owner || '');
     let cred = null;
+    res.locals.outcome = 'none';
     try {
       cred = await getCredential(req.sandboxProject, { host, owner });
     } catch (err) {
       console.error('[sandbox-api] credential lookup failed:', err.message);
+      res.locals.outcome = 'error';
     }
+    if (cred) res.locals.outcome = 'ok';
     res.json(cred || {});
   }));
 
@@ -163,7 +194,9 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView,
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     if (!text) return res.status(400).json({ error: 'text is required' });
     if (text.length > MAX_SUMMARY_CHARS) return res.status(400).json({ error: `at most ${MAX_SUMMARY_CHARS} characters` });
-    res.json(await onSummary(req.sandboxProject, text));
+    const answer = await onSummary(req.sandboxProject, text);
+    if (!answer?.applied) res.locals.outcome = 'not_applied';
+    res.json(answer);
   }));
 
   router.post('/memory-kill', json, safe(async (req, res) => {
@@ -186,6 +219,7 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView,
         ...(b.build === true ? { build: true } : {}),
       }));
     } catch (err) {
+      if (err.outcome) res.locals.outcome = err.outcome;
       if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: err.message });
       console.error(`[sandbox-api] ${req.path}:`, err.message);
       res.status(502).json({ error: 'not available right now; try again in a moment' });

@@ -10,6 +10,7 @@ function setup({ always = false, waitMs = 1000 } = {}) {
   const searches = [];
   const metricCalls = [];
   const builds = [];
+  const decisions = [];
   let n = 0;
   const a = createAgentAccess({
     logHistory: { search: async (project, o) => { searches.push({ project, ...o }); return { lines: [{ time: 't', msg: 'm', kind: o.kind, service: 'web' }], more: false }; } },
@@ -27,9 +28,9 @@ function setup({ always = false, waitMs = 1000 } = {}) {
     setAgentAccess: (id, v) => { access[id] = v.releaseLogs; },
     agentSession: id => sessions[id],
     broadcast: (projectId, event, data) => events.push({ projectId, event, data }),
-    waitMs, newId: () => `r${++n}`,
+    waitMs, newId: () => `r${++n}`, onDecision: d => decisions.push(d),
   });
-  return { a, events, searches, metricCalls, builds, access, sessions };
+  return { a, events, searches, metricCalls, builds, access, sessions, decisions };
 }
 const waitFor = async (cond) => { for (let i = 0; i < 100 && !cond(); i++) await new Promise(r => setTimeout(r, 2)); };
 
@@ -51,7 +52,7 @@ test('dev logs and metrics: no question; a workstream reads its own dev logs, it
 });
 
 test('release logs: asked in the UI; once, then asked again; declined; nobody answers', async () => {
-  const { a, events, searches } = setup();
+  const { a, events, searches, decisions } = setup();
   let p = a.logs('shop', { kind: 'release', range: '1h' });
   await waitFor(() => a.pendingFor('shop').length);
   assert.deepEqual(a.pendingFor('shop').map(x => [x.id, x.what]), [['r1', 'release logs, last 1h']]);
@@ -67,10 +68,12 @@ test('release logs: asked in the UI; once, then asked again; declined; nobody an
   p = a.logs('shop', { kind: 'release' });
   await waitFor(() => a.pendingFor('shop').length);
   a.answer('shop', 'r2', 'deny');
-  await assert.rejects(p, { status: 403, message: /declined/ });
+  await assert.rejects(p, { status: 403, message: /declined/, outcome: 'denied' });
+  assert.deepEqual(decisions, ['once', 'deny']);
 
   const t = setup({ waitMs: 20 });
-  await assert.rejects(t.a.logs('shop', { kind: 'release' }), { status: 403, message: /open this project in Loop/ });
+  await assert.rejects(t.a.logs('shop', { kind: 'release' }), { status: 403, message: /open this project in Loop/, outcome: 'unanswered' });
+  assert.deepEqual(t.decisions, ['timeout']);
   assert.deepEqual(t.a.pendingFor('shop'), []);
   assert.deepEqual(t.events.at(-1), { projectId: 'shop', event: 'agent-permission', data: { pending: [] } });
 });

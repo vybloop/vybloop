@@ -26,7 +26,8 @@ import { RANGES as METRIC_RANGES } from './resource-history.js';
 export const APPROVAL_WAIT_MS = 120_000;
 export const DECISIONS = ['once', 'session', 'always', 'deny'];
 
-const fail = (status, message) => Object.assign(new Error(message), { status });
+// outcome: what the sandbox API counts the call as (metrics.js), when not its status's.
+const fail = (status, message, outcome) => Object.assign(new Error(message), { status, ...(outcome ? { outcome } : {}) });
 
 // deps:
 //   logHistory, resourceHistory     null when not configured
@@ -34,9 +35,11 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 //   getProject(id), getAgentAccess(id), setAgentAccess(id, access)
 //   agentSession(id)                the agent's conversation id, if any
 //   broadcast(projectId, event, data)   to the project's open pages
+//   onDecision(decision)            optional; how each request asked about ended
+//                                   (DECISIONS or 'timeout')
 export function createAgentAccess({
   logHistory, resourceHistory, latestBuild = () => null, getProject, getAgentAccess, setAgentAccess, agentSession = () => undefined,
-  broadcast, waitMs = APPROVAL_WAIT_MS, newId = () => randomBytes(8).toString('hex'),
+  broadcast, onDecision = () => {}, waitMs = APPROVAL_WAIT_MS, newId = () => randomBytes(8).toString('hex'),
 }) {
   // projectId -> the agent session a "session" grant was given in.
   const grants = new Map();
@@ -65,6 +68,7 @@ export function createAgentAccess({
   function settle(p, decision) {
     if (!pending.delete(p.id)) return;
     clearTimeout(p.timer);
+    onDecision(decision);
     p.resolve(decision);
     broadcast(p.projectId, 'agent-permission', { pending: pendingFor(p.projectId) });
   }
@@ -100,8 +104,8 @@ export function createAgentAccess({
   async function approve(projectId, what) {
     if (allowed(projectId)) return;
     const decision = await ask(projectId, what);
-    if (decision === 'deny') throw fail(403, 'The user declined access to the release logs. Don\'t ask again unless they tell you to.');
-    if (decision === 'timeout') throw fail(403, 'Nobody approved access to the release logs in Loop in time. Ask the user to open this project in Loop and approve the request there, then try again.');
+    if (decision === 'deny') throw fail(403, 'The user declined access to the release logs. Don\'t ask again unless they tell you to.', 'denied');
+    if (decision === 'timeout') throw fail(403, 'Nobody approved access to the release logs in Loop in time. Ask the user to open this project in Loop and approve the request there, then try again.', 'unanswered');
   }
 
   // The latest build's log, whole and oldest first (it's at most 1 MB):

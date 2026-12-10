@@ -21,6 +21,24 @@ const STEPS = ['repo', 'agents', 'prepare', 'builder', 'build', 'wait', 'room', 
 const STACKS = ['ok', 'quota', 'capacity', 'timeout', 'build', 'memory', 'disk', 'app', 'error', 'cancelled'];
 const BUILDERS = ['ok', 'quota', 'capacity', 'timeout', 'error'];
 const SECONDS = [1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1200];
+// Calls to the sandbox API (sandbox-api.js): the agent's tools (show_file,
+// show_view, summary, logs, logs_build, metrics), git's credential helper, and
+// what the hooks, the workspace watcher and the memory guard report.
+const CALLS = ['show_file', 'show_view', 'summary', 'logs', 'logs_build', 'metrics', 'git_credential', 'event', 'workspace_changed', 'memory_kill'];
+// ok; usage (the caller asked wrongly: bad arguments, too big); unauthorized (a
+// bad token); gone (the caller hung up before the answer, e.g. its timeout);
+// error (Loop's own failure); and for some calls only: denied, unanswered (the
+// user declined reading the release's logs, or nobody answered in time);
+// not_applied (a summary Loop didn't show); none (no GitHub credential for
+// that owner); off (this Loop doesn't have it: no log history, no metrics);
+// unavailable (reading the logs or metrics failed).
+const CALL_OUTCOMES = ['ok', 'usage', 'unauthorized', 'gone', 'error', 'denied', 'unanswered', 'not_applied', 'none', 'off', 'unavailable'];
+const CALL_EXTRA = {
+  summary: ['not_applied', 'off'], logs: ['denied', 'unanswered', 'off', 'unavailable'], logs_build: ['denied', 'unanswered', 'unavailable'],
+  metrics: ['off', 'unavailable'], git_credential: ['none'],
+};
+const CALL_SECONDS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 15, 30, 60, 150];
+const DECISIONS = ['once', 'session', 'always', 'deny', 'timeout'];
 
 const fmt = labels => (Object.keys(labels).length ? `{${Object.entries(labels).map(([k, v]) => `${k}="${v}"`).join(',')}}` : '');
 const pick = (value, known, other = 'other') => (known.includes(value) ? value : other);
@@ -34,19 +52,19 @@ export function createMetrics({ now = Date.now } = {}) {
     add(name, 'counter', help, () => [...values].map(([l, v]) => `${name}${l} ${v}`));
     return (labels = {}) => values.set(fmt(labels), (values.get(fmt(labels)) ?? 0) + 1);
   }
-  function histogram(name, help) {
+  function histogram(name, help, buckets = SECONDS) {
     const series = new Map();
     add(name, 'histogram', help, () => [...series.values()].flatMap(({ labels, counts, sum, count }) => [
-      ...SECONDS.map((le, i) => `${name}_bucket${fmt({ ...labels, le })} ${counts[i]}`),
+      ...buckets.map((le, i) => `${name}_bucket${fmt({ ...labels, le })} ${counts[i]}`),
       `${name}_bucket${fmt({ ...labels, le: '+Inf' })} ${count}`,
       `${name}_sum${fmt(labels)} ${sum}`,
       `${name}_count${fmt(labels)} ${count}`,
     ]));
     return (seconds, labels = {}) => {
       const key = fmt(labels);
-      if (!series.has(key)) series.set(key, { labels, counts: SECONDS.map(() => 0), sum: 0, count: 0 });
+      if (!series.has(key)) series.set(key, { labels, counts: buckets.map(() => 0), sum: 0, count: 0 });
       const s = series.get(key);
-      SECONDS.forEach((le, i) => { if (seconds <= le) s.counts[i]++; });
+      buckets.forEach((le, i) => { if (seconds <= le) s.counts[i]++; });
       s.sum += seconds;
       s.count++;
     };
@@ -64,6 +82,10 @@ export function createMetrics({ now = Date.now } = {}) {
   const refusals = counter('loop_quota_refusals_total', 'Pods the namespace\'s quota refused, by resource that was short.', ['limits.memory', 'requests.memory', 'requests.cpu', 'pods', 'other'].map(resource => ({ resource })));
   const rooms = counter('loop_room_requests_total', 'Times Loop tried to make room in the quota, by outcome.', ['made', 'not_enough', 'error'].map(outcome => ({ outcome })));
   const roomStops = counter('loop_room_stops_total', 'What it stopped for that, by kind.', ['agent', 'shell', 'buildkit'].map(kind => ({ kind })));
+  const calls = counter('loop_sandbox_api_calls_total', 'Calls to the sandbox API (the agent\'s tools, git\'s credential helper, hooks), by call and outcome.',
+    CALLS.flatMap(call => ['ok', 'usage', 'unauthorized', 'gone', 'error', ...(CALL_EXTRA[call] ?? [])].map(outcome => ({ call, outcome }))));
+  const callSeconds = histogram('loop_sandbox_api_call_seconds', 'How long calls to the sandbox API took to answer, by call (asking the user included).', CALL_SECONDS);
+  const decisions = counter('loop_agent_access_decisions_total', 'Requests to read a release\'s logs that Loop asked the user about, by answer.', DECISIONS.map(decision => ({ decision })));
   const errors = counter('loop_internal_errors_total', 'Failures in Loop\'s own code that it carried on from, by area.', ['start', 'room'].map(area => ({ area })));
 
   const starting = new Set();
@@ -113,6 +135,12 @@ export function createMetrics({ now = Date.now } = {}) {
     room: outcome => rooms({ outcome }),
     roomStop: kind => roomStops({ kind }),
     internalError: area => errors({ area }),
+    sandboxCall(call, outcome, seconds) {
+      const c = pick(call, CALLS);
+      calls({ call: c, outcome: pick(outcome, CALL_OUTCOMES, 'error') });
+      callSeconds(seconds, { call: c });
+    },
+    accessDecision: decision => decisions({ decision: pick(decision, DECISIONS) }),
   };
 }
 

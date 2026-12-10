@@ -111,7 +111,9 @@ async function findInstallationForOwner(owner) {
 // Returns { username, password } for the given repo owner, or null if we have
 // no way to authenticate. App mode uses an installation token; PAT mode uses
 // the token as the username (GitHub accepts either field).
-export async function getCredentialForOwner(owner) {
+// onError(err): the lookup failed (rather than found nothing); a PAT, if
+// there is one, is still the answer.
+export async function getCredentialForOwner(owner, { onError } = {}) {
   if (broker) {
     try {
       const token = await broker.token(owner);
@@ -119,6 +121,7 @@ export async function getCredentialForOwner(owner) {
       console.warn(`[git-auth] the GitHub broker has no installation for "${owner}"`);
     } catch (e) {
       console.error('[git-auth] broker credential error:', e.message);
+      onError?.(e);
     }
   } else if (appConfigured()) {
     try {
@@ -130,6 +133,7 @@ export async function getCredentialForOwner(owner) {
       console.warn(`[git-auth] no installation grants access to "${owner}"`);
     } catch (e) {
       console.error('[git-auth] app credential error:', e.message);
+      onError?.(e);
     }
   }
   const pat = patValue();
