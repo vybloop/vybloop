@@ -137,3 +137,29 @@ test('the start script: the note, Antigravity\'s directory and settings, and a m
   run(['agy']);
   assert.deepEqual(json(settings), { trustedWorkspaces: ['/project'] });
 });
+
+test('the start script signs Codex in with a device code only when it has no login', () => {
+  const dir = temp();
+  const agents = join(dir, 'agents');
+  mkdirSync(join(agents, 'bin'), { recursive: true });
+  writeFileSync(join(dir, 'start.sh'), START_AGENT_SCRIPT);
+  const signedIn = join(dir, 'signed-in');
+  // `login status` fails until `login --device-auth` has run, as Codex's does.
+  writeFileSync(join(agents, 'bin/codex'), `#!/bin/sh
+if [ "$1 $2" = "login status" ]; then [ -e ${signedIn} ]; exit; fi
+if [ "$1 $2" = "login --device-auth" ]; then echo "device login"; [ -z "$FAIL" ] && touch ${signedIn}; exit; fi
+echo "ran $*"
+`);
+  chmodSync(join(agents, 'bin/codex'), 0o755);
+  const run = (env = {}) => spawnSync('sh', [join(dir, 'start.sh'), 'codex', 'resume', 'x'], {
+    input: '', encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: dir, LOOP_CONFIG_DIR: dir, LOOP_AGENTS_DIR: agents, ...env },
+  }).stdout;
+
+  // With an API key there's nothing to sign in to.
+  assert.equal(run({ OPENAI_API_KEY: 'k' }), 'ran resume x\n');
+  // A failed sign-in says what to try, and Codex starts anyway.
+  assert.match(run({ FAIL: '1' }), /^device login\nSigning in with a device code failed.*\nran resume x\n$/);
+  assert.equal(run(), 'device login\nran resume x\n');
+  assert.equal(run(), 'ran resume x\n');
+});

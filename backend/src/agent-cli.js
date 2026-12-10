@@ -213,6 +213,13 @@ if [ ! -x "$bin/$cli" ]; then
   echo "$cli isn't installed: downloading it failed. Use Update on the Setup page to try again, or choose another agent there."
   exec bash
 fi
+# Codex's own "Sign in with ChatGPT" sends the browser back to a server on
+# localhost in this sandbox, which the user's browser can't reach. Device-code
+# sign-in needs no callback. The login is kept in CODEX_HOME, so this only asks
+# when there is none.
+if [ "$cli" = codex ] && [ -z "$OPENAI_API_KEY" ] && ! "$bin/codex" login status >/dev/null 2>&1; then
+  "$bin/codex" login --device-auth || echo "Signing in with a device code failed. If ChatGPT says device codes are off, turn them on in its security settings, or use an OpenAI API key."
+fi
 exec "$bin/$cli" "$@"
 `;
 
