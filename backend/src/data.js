@@ -90,8 +90,9 @@ function persist() {
   save(db);
 }
 
+// Overridable for tests, like LOOP_BUILD_LOGS_ROOT.
 function gitDir(id) {
-  return `/data/${id}/git`;
+  return process.env.LOOP_REPOS_ROOT ? join(process.env.LOOP_REPOS_ROOT, id, 'git') : `/data/${id}/git`;
 }
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.next', '__pycache__', 'dist', '.venv', 'venv']);
@@ -285,6 +286,10 @@ async function getGitChanges(id) {
       ? (stagedCounts[path] || unstagedCounts[path] || { additions: 0, deletions: 0 })
       : (unstagedCounts[path] || { additions: 0, deletions: 0 });
 
+    // Unmerged (a merge or rebase stopped on it): git marks these with a U
+    // on either side, or both sides added or deleted it.
+    const conflict = X === 'U' || Y === 'U' || (X === 'A' && Y === 'A') || (X === 'D' && Y === 'D');
+
     files.push({
       id: encodeFileId(path),
       path,
@@ -292,6 +297,7 @@ async function getGitChanges(id) {
       staged,
       additions: counts.additions,
       deletions: counts.deletions,
+      ...(conflict ? { conflict: true } : {}),
     });
   }
 
@@ -394,13 +400,15 @@ export async function syncProject(id) {
 
   const tracking = await runGitResult(cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
   if (!tracking.ok) {
-    // Unpublished branch (a fresh workstream): there is nothing to rebase onto,
+    // Unpublished branch (a fresh workstream): there is nothing to merge,
     // so publish it and set up tracking in one step.
     if (!(await hasRemote(cwd))) return { ok: false, error: 'no remote tracking branch configured' };
     const pushRes = await runGitResult(cwd, ['push', '-u', 'origin', 'HEAD']);
     if (!pushRes.ok) return { ok: false, error: pushRes.stderr.trim() || 'push failed' };
     return { ok: true };
   }
+
+  if (await inMerge(cwd)) return { ok: false, error: 'A merge is in progress: resolve its conflicts and commit first' };
 
   // A failed fetch (auth, network) would otherwise leave the ahead/behind
   // counts below computed against a stale remote-tracking ref.
@@ -411,11 +419,14 @@ export async function syncProject(id) {
   const behind = parseInt(behindRes.stdout.trim(), 10) || 0;
 
   if (behind > 0) {
-    const rebaseRes = await runGitResult(cwd, ['rebase', '@{u}']);
-    if (!rebaseRes.ok) {
-      // Don't leave the repo mid-rebase with conflict markers in the tree.
-      await runGitResult(cwd, ['rebase', '--abort']);
-      return { ok: false, error: rebaseRes.stderr.trim() || rebaseRes.stdout.trim() || 'rebase failed' };
+    // A merge, not a rebase: on a conflict it stays in progress, with the
+    // markers in the files, for the agent or the user to resolve and commit
+    // (docs/summary-view.md). A half-done merge is easier to finish than a
+    // stopped rebase.
+    const mergeRes = await runGitResult(cwd, [...identityArgs(), 'merge', '--no-edit', '@{u}']);
+    if (!mergeRes.ok) {
+      if (await inMerge(cwd)) return { ok: false, conflict: true, error: 'Merge conflict: your changes clash with the remote\'s' };
+      return { ok: false, error: mergeRes.stderr.trim() || mergeRes.stdout.trim() || 'merge failed' };
     }
   }
 
@@ -929,15 +940,30 @@ export async function getChanges(id) {
   return getGitChanges(id);
 }
 
-export async function commitChanges(id, { message }) {
+// The Git identity set in Loop's settings, for commits Loop makes.
+function identityArgs() {
+  const args = [];
+  if (config.gitName) args.push('-c', `user.name=${config.gitName}`);
+  if (config.gitEmail) args.push('-c', `user.email=${config.gitEmail}`);
+  return args;
+}
+
+// True while a merge is in progress (MERGE_HEAD exists).
+async function inMerge(cwd) {
+  return (await runGitResult(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).ok;
+}
+
+// `all`: stage everything first (the Summary view's Save).
+export async function commitChanges(id, { message, all = false }) {
   const project = projects.find(p => p.id === id);
   if (!project) return null;
   const cwd = gitDir(id);
 
-  const identityArgs = [];
-  if (config.gitName) identityArgs.push('-c', `user.name=${config.gitName}`);
-  if (config.gitEmail) identityArgs.push('-c', `user.email=${config.gitEmail}`);
-  const result = await runGitResult(cwd, [...identityArgs, 'commit', '-m', message]);
+  if (all) {
+    const add = await runGitResult(cwd, ['add', '-A']);
+    if (!add.ok) return { ok: false, error: add.stderr.trim() || 'git add failed' };
+  }
+  const result = await runGitResult(cwd, [...identityArgs(), 'commit', '-m', message]);
   if (!result.ok) {
     const err = result.stderr.trim() || result.stdout.trim() || 'commit failed';
     console.log(`[git] commit failed: ${err}`);
@@ -945,8 +971,102 @@ export async function commitChanges(id, { message }) {
   }
 
   project.lastActivity = new Date().toISOString();
+  // Any commit, partial ones included: the agent describes what's left after
+  // its next turn.
+  delete project.changeSummary;
   persist();
   return { ok: true, branch: project.branch };
+}
+
+// Undo changes: everything since the last commit, untracked files included
+// (ignored ones stay).
+export async function discardChanges(id) {
+  const project = projects.find(p => p.id === id);
+  if (!project) return null;
+  const cwd = gitDir(id);
+  const reset = await runGitResult(cwd, ['reset', '--hard', 'HEAD']);
+  if (!reset.ok) return { ok: false, error: reset.stderr.trim() || 'reset failed' };
+  const clean = await runGitResult(cwd, ['clean', '-fd']);
+  if (!clean.ok) return { ok: false, error: clean.stderr.trim() || 'clean failed' };
+  delete project.changeSummary;
+  persist();
+  return { ok: true };
+}
+
+// The branch's commits, newest first: the Summary view's saved versions.
+export async function getHistory(id, limit = 20) {
+  if (!projects.some(p => p.id === id)) return null;
+  const cwd = gitDir(id);
+  const n = Math.max(1, Math.min(200, Number(limit) || 20));
+  const [log, count] = await Promise.all([
+    runGitResult(cwd, ['log', '--format=%H%x00%s%x00%cI', `--max-count=${n}`, 'HEAD']),
+    runGitResult(cwd, ['rev-list', '--count', 'HEAD']),
+  ]);
+  if (!log.ok) return { versions: [], total: 0 }; // no commits yet
+  const versions = log.stdout.split('\n').filter(Boolean).map(line => {
+    const [sha, subject, time] = line.split('\0');
+    return { sha, subject, time };
+  });
+  return { versions, total: parseInt(count.stdout.trim(), 10) || versions.length };
+}
+
+// Go back to a version: the working tree and index match that commit, as
+// uncommitted changes on top of HEAD (nothing is lost; Save keeps it, Undo
+// cancels it). Only from a clean tree, so no work is mixed in.
+export async function restoreVersion(id, sha) {
+  const project = projects.find(p => p.id === id);
+  if (!project) return null;
+  if (typeof sha !== 'string' || !/^[0-9a-f]{7,64}$/.test(sha)) return { ok: false, code: 400, error: 'invalid version' };
+  const cwd = gitDir(id);
+  const commit = await runGitResult(cwd, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
+  if (!commit.ok) return { ok: false, code: 404, error: 'version not found' };
+  if (await countGitChanges(id) > 0) return { ok: false, code: 409, error: 'Save or undo your changes first' };
+  const res = await runGitResult(cwd, ['restore', `--source=${commit.stdout.trim()}`, '--staged', '--worktree', ':/']);
+  if (!res.ok) return { ok: false, error: res.stderr.trim() || 'restore failed' };
+  const subject = (await runGitResult(cwd, ['log', '-1', '--format=%s', commit.stdout.trim()])).stdout.trim();
+  project.changeSummary = { text: `Go back to “${subject}”`, edited: false, at: new Date().toISOString() };
+  persist();
+  return { ok: true };
+}
+
+// The Description (docs/summary-view.md): what the uncommitted work is, for
+// the Summary view and as the commit message. The agent writes it until the
+// user edits it; a commit, Undo or a clean tree clears it.
+export function getChangeSummary(id) {
+  const project = projects.find(p => p.id === id);
+  if (!project) return null;
+  return project.changeSummary ?? { text: '', edited: false, at: null };
+}
+
+// From the agent: ignored once the user has edited it, or with nothing
+// uncommitted to describe. Returns the new summary, or null if ignored.
+export async function setAgentSummary(id, text) {
+  const project = projects.find(p => p.id === id);
+  if (!project || project.changeSummary?.edited) return null;
+  if (await countGitChanges(id) === 0) return null;
+  project.changeSummary = { text, edited: false, at: new Date().toISOString() };
+  persist();
+  return project.changeSummary;
+}
+
+// The user's edit. Emptying it hands it back to the agent.
+export function setUserSummary(id, text) {
+  const project = projects.find(p => p.id === id);
+  if (!project) return null;
+  if (!text.trim()) delete project.changeSummary;
+  else project.changeSummary = { text, edited: true, at: new Date().toISOString() };
+  persist();
+  return getChangeSummary(id);
+}
+
+// The tree turned out clean (however it got there): nothing to describe.
+// Returns true if there was something to clear.
+export function clearChangeSummary(id) {
+  const project = projects.find(p => p.id === id);
+  if (!project?.changeSummary) return false;
+  delete project.changeSummary;
+  persist();
+  return true;
 }
 
 export async function stageAll(id) {

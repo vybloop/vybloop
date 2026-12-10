@@ -144,3 +144,21 @@ export const iconFolderPlus = iconBase(svg`
   <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
   <path d="M12 10v6M9 13h6"/>
 `);
+
+// The Summary view (docs/summary-view.md).
+export const iconUndo = iconBase(svg`
+  <path d="M9 14 4 9l5-5"/>
+  <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>
+`);
+
+export const iconHistory = iconBase(svg`
+  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+  <path d="M3 3v5h5"/>
+  <path d="M12 7v5l3 2"/>
+`);
+
+export const iconWarning = iconBase(svg`
+  <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>
+  <path d="M12 9v4"/>
+  <path d="M12 17h.01"/>
+`);

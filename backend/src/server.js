@@ -26,6 +26,12 @@ import {
   initProject,
   getChanges,
   commitChanges,
+  discardChanges,
+  getHistory,
+  restoreVersion,
+  getChangeSummary,
+  setAgentSummary,
+  setUserSummary,
   setProjectStatus,
   getProjectStatus,
   getHasCompose,
@@ -85,7 +91,7 @@ import {
 } from './shared-files.js';
 import { startCredentialBroker } from './git-credential-broker.js';
 import { getGithubStatus, createRepo, listRepos, listRepoTargets, getCredentialForOwner, removeGithubInstallation } from './git-auth.js';
-import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX } from './sandbox-api.js';
+import { sandboxApiRouter, loadKey, tokenFor, API_PREFIX, MAX_SUMMARY_CHARS } from './sandbox-api.js';
 import { authSettings, createAuth, sessionInfo } from './auth.js';
 import { installSandboxClient } from './sandbox-client.js';
 import { appUrls } from './app-urls.js';
@@ -200,6 +206,11 @@ app.use(API_PREFIX, sandboxApiRouter({
   // sandboxes; an instance belongs to one user, whose repos they all work on.
   getCredential: (projectId, { owner }) => getCredentialForOwner(owner),
   onWorkspaceChanged: (projectId, { git }) => notifyWorkspaceChanged(projectId, { git }),
+  onSummary: async (projectId, text) => {
+    const summary = await setAgentSummary(projectId, text);
+    if (summary) broadcastEvent(projectId, 'summary', summary);
+    return { applied: !!summary };
+  },
   onMemoryKill: (projectId, kill) => {
     console.log(`[memory] ${projectId}/${kill.session}: stopped ${JSON.stringify(kill.name)} (${Math.round(kill.bytes / 2 ** 20)} MiB) near the sandbox's limit`);
     memoryNotices.program(projectId, { ...kill, agentTold: kill.session === 'agent' });
@@ -344,11 +355,54 @@ app.get('/api/projects/:id/changes', async (req, res) => {
 app.post('/api/projects/:id/commit', async (req, res) => {
   const project = await getProject(req.params.id);
   if (!project) return res.status(404).json({ error: 'not found' });
-  const { message } = req.body;
+  const { message, all } = req.body;
   if (!message || !message.trim()) return res.status(400).json({ error: 'message is required' });
-  const result = await commitChanges(req.params.id, { message });
+  const result = await commitChanges(req.params.id, { message, all: all === true });
   if (!result) return res.status(404).json({ error: 'not found' });
   if (!result.ok) return res.status(500).json({ error: result.error });
+  broadcastEvent(req.params.id, 'summary', getChangeSummary(req.params.id));
+  res.json(result);
+});
+
+// The Description of the uncommitted work (docs/summary-view.md).
+app.get('/api/projects/:id/summary', (req, res) => {
+  const summary = getChangeSummary(req.params.id);
+  if (!summary) return res.status(404).json({ error: 'not found' });
+  res.json(summary);
+});
+
+app.put('/api/projects/:id/summary', (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text : null;
+  if (text === null) return res.status(400).json({ error: 'text is required' });
+  if (text.length > MAX_SUMMARY_CHARS) return res.status(400).json({ error: `at most ${MAX_SUMMARY_CHARS} characters` });
+  const summary = setUserSummary(req.params.id, text);
+  if (!summary) return res.status(404).json({ error: 'not found' });
+  broadcastEvent(req.params.id, 'summary', summary);
+  res.json(summary);
+});
+
+// Undo changes: everything since the last commit.
+app.post('/api/projects/:id/discard', async (req, res) => {
+  const result = await discardChanges(req.params.id);
+  if (!result) return res.status(404).json({ error: 'not found' });
+  if (!result.ok) return res.status(500).json({ error: result.error });
+  broadcastEvent(req.params.id, 'summary', getChangeSummary(req.params.id));
+  res.json(result);
+});
+
+// The saved versions: the branch's commits, newest first.
+app.get('/api/projects/:id/history', async (req, res) => {
+  const history = await getHistory(req.params.id, req.query.limit);
+  if (!history) return res.status(404).json({ error: 'not found' });
+  res.json(history);
+});
+
+// Go back to a version, as uncommitted changes.
+app.post('/api/projects/:id/restore', async (req, res) => {
+  const result = await restoreVersion(req.params.id, req.body?.sha);
+  if (!result) return res.status(404).json({ error: 'not found' });
+  if (!result.ok) return res.status(result.code || 500).json({ error: result.error });
+  broadcastEvent(req.params.id, 'summary', getChangeSummary(req.params.id));
   res.json(result);
 });
 
@@ -839,7 +893,7 @@ app.post('/api/projects/:id/sync', async (req, res) => {
   if (!project) return res.status(404).json({ error: 'not found' });
   const result = await syncProject(req.params.id);
   if (!result) return res.status(404).json({ error: 'not found' });
-  if (!result.ok) return res.status(500).json(result);
+  if (!result.ok) return res.status(result.conflict ? 409 : 500).json(result);
   res.json(result);
 });
 
@@ -1331,6 +1385,7 @@ app.get('/api/projects/:id/events', async (req, res) => {
   if (isProjectStale(req.params.id)) res.write(`event: stale\ndata: ${JSON.stringify({ stale: true })}\n\n`);
   res.write(`event: tools-log\ndata: ${JSON.stringify({ kept: hasToolsLog(req.params.id) })}\n\n`);
   res.write(`event: agent-busy\ndata: ${JSON.stringify({ busy: isAgentBusy(req.params.id) })}\n\n`);
+  res.write(`event: summary\ndata: ${JSON.stringify(getChangeSummary(req.params.id))}\n\n`);
   res.write(`event: memory\ndata: ${JSON.stringify({ notice: memoryNotices.get(req.params.id) })}\n\n`);
   const waiting = agentAccess.pendingFor(req.params.id);
   if (waiting.length) res.write(`event: agent-permission\ndata: ${JSON.stringify({ pending: waiting })}\n\n`);

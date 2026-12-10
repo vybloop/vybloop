@@ -14,6 +14,8 @@
 //                  logs or metrics is ./logs, ./metrics)
 //                    loop-api.js git-credential get      (git's helper protocol)
 //                    loop-api.js workspace-changed [git]
+//                    loop-api.js summary [text...]       (else the text on stdin: the
+//                                        description of the uncommitted work, docs/summary-view.md)
 //                    loop-api.js logs [--release] [--since 1h|6h|24h|7d] [--grep TEXT] [--before MS] [--json]
 //                    loop-api.js logs --build [--release] [--grep TEXT] [--all] [--json]   (the latest build)
 //                    loop-api.js metrics [--range R] | --list [--dev] | <name> [--dev] [--range R] [--json]
@@ -262,6 +264,15 @@ async function main() {
       return;
     case 'show':
       return show(args);
+    case 'summary': {
+      const text = (args.length ? args.join(' ') : await readStdin(5000)).trim();
+      if (!text) throw new Error('usage: summary <text>, or the text on stdin');
+      const { applied } = await call('/summary', json({ text }));
+      console.log(applied
+        ? 'Loop shows it to the user.'
+        : 'Not used: the user has edited the description themselves, or nothing is uncommitted.');
+      return;
+    }
     case 'git-credential': {
       if (args[0] !== 'get') return; // store/erase: nothing to do
       let input = '';
@@ -292,7 +303,7 @@ main().catch(err => {
   // Hooks and git must never fail because Loop is unreachable; what the
   // agent runs itself says so.
   process.stderr.write('loop-api: ' + err.message + '\\n');
-  process.exit(cmd === 'show' || cmd === 'logs' || cmd === 'metrics' ? 1 : 0);
+  process.exit(cmd === 'show' || cmd === 'logs' || cmd === 'metrics' || cmd === 'summary' ? 1 : 0);
 });
 `;
 

@@ -1,7 +1,7 @@
 import chokidar from 'chokidar';
 import { basename } from 'node:path';
 import { createGitignoreMatcher } from './gitignore.js';
-import { getChanges, getFileTree, getHasCompose, getRemoteStatus } from './data.js';
+import { getChanges, getFileTree, getHasCompose, getRemoteStatus, clearChangeSummary, getChangeSummary } from './data.js';
 
 const GIT_DIR_RE = /(^|[\/\\])\.git([\/\\]|$)/;
 const LOCAL_WATCH = process.env.LOOP_WATCH_WORKSPACE !== '0';
@@ -130,8 +130,13 @@ class ProjectWatcher {
     const composeChanged = hasCompose !== this._hasCompose;
     this._hasCompose = hasCompose;
 
+    // Nothing uncommitted (a commit or Undo made anywhere, the terminal
+    // included): the Description has nothing left to describe.
+    const summaryCleared = Array.isArray(changes) && changes.length === 0 && clearChangeSummary(this.projectId);
+
     for (const res of this.clients) {
       if (changes !== null && changesChanged) sendEvent(res, 'changes', changes);
+      if (summaryCleared) sendEvent(res, 'summary', getChangeSummary(this.projectId));
       if (remoteChanged) sendEvent(res, 'remote-status', remote);
       sendEvent(res, 'files', tree ?? []);
       if (nowStale) sendEvent(res, 'stale', { stale: true });

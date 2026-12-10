@@ -21,6 +21,8 @@
 //                                           open that view for the user (nothing in it comes back)
 //   POST /sandbox-api/v1/git-credential     { host, owner } -> { username, password } | {}
 //   POST /sandbox-api/v1/workspace-changed  { git: bool }   something under /project changed
+//   POST /sandbox-api/v1/summary            { text }   the agent's description of the uncommitted
+//                                           work (docs/summary-view.md)
 //   POST /sandbox-api/v1/memory-kill        { session, name, processes, bytes, used, limit }
 //                                           the memory guard stopped a program (sandbox/loop-memory.cjs)
 //   POST /sandbox-api/v1/app-logs           { kind, q, range, before } -> the apps' log history,
@@ -39,6 +41,7 @@ export const API_PREFIX = '/sandbox-api/v1';
 export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 
 const EVENTS = new Set(['agent-start', 'agent-done']);
+export const MAX_SUMMARY_CHARS = 4000;
 const SESSION_ID = /^[A-Za-z0-9-]{1,100}$/;
 const CLI_ID = /^[a-z]{1,20}$/;
 
@@ -82,10 +85,11 @@ export function verifyToken(key, token) {
 //   showView(projectId, { what, kind, range, q, name, caption })   throws with .status 400
 //   getCredential(projectId, { host, owner }) -> { username, password } | null
 //   onWorkspaceChanged(projectId, { git })
+//   onSummary(projectId, text) -> { applied }   optional
 //   onMemoryKill(projectId, { session: agent | shell, name, processes, bytes, used, limit })
 //   appLogs(projectId, body), appMetrics(projectId, body)   optional; errors
 //                                               with .status are answered with it
-export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView, getCredential, onWorkspaceChanged, onMemoryKill, appLogs, appMetrics }) {
+export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView, getCredential, onWorkspaceChanged, onSummary, onMemoryKill, appLogs, appMetrics }) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -152,6 +156,14 @@ export function sandboxApiRouter({ key, onRequest, onEvent, storeFile, showView,
   router.post('/workspace-changed', json, safe(async (req, res) => {
     await onWorkspaceChanged(req.sandboxProject, { git: !!req.body?.git });
     res.status(204).end();
+  }));
+
+  router.post('/summary', json, safe(async (req, res) => {
+    if (!onSummary) return res.status(404).json({ error: 'not available on this Loop' });
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) return res.status(400).json({ error: 'text is required' });
+    if (text.length > MAX_SUMMARY_CHARS) return res.status(400).json({ error: `at most ${MAX_SUMMARY_CHARS} characters` });
+    res.json(await onSummary(req.sandboxProject, text));
   }));
 
   router.post('/memory-kill', json, safe(async (req, res) => {

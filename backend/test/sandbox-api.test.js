@@ -38,6 +38,7 @@ app.use(API_PREFIX, sandboxApiRouter({
   },
   onMemoryKill: (projectId, kill) => { calls.push({ kind: 'memory', projectId, kill }); },
   onWorkspaceChanged: (projectId, { git }) => { calls.push({ kind: 'changed', projectId, git }); },
+  onSummary: (projectId, text) => { calls.push({ kind: 'summary', projectId, text }); return { applied: !text.startsWith('ignored') }; },
   appLogs: async (projectId, o) => {
     calls.push({ call: 'logs', projectId, ...o });
     if (o.build) {
@@ -419,4 +420,23 @@ test('client: logs and metrics, as the agent sees them', async () => {
   r = await runClient(['metrics', 'http_requests_total', '--range', '6h'], { env });
   assert.match(r.out, /^# http_requests_total \(counter, per second\), release, last 6h, step 60s:\nstatus=200: avg 2, peak 3, latest 3\n$/);
   assert.deepEqual(calls.slice(-1).map(c => [c.what, c.name, c.type, c.kind, c.range]), [['app-metric', 'http_requests_total', 'counter', 'release', '6h']]);
+});
+
+test('client: summary sends the description, from stdin or arguments', async () => {
+  calls.length = 0;
+  const env = clientEnv('cx');
+  const piped = await runClient(['summary'], { env, input: 'Sign-up form\n\n- Added a form\n' });
+  assert.equal(piped.code, 0, piped.err);
+  assert.match(piped.out, /Loop shows it/);
+  assert.deepEqual(calls.at(-1), { kind: 'summary', projectId: 'cx', text: 'Sign-up form\n\n- Added a form' });
+
+  const ignored = await runClient(['summary', 'ignored', 'one'], { env });
+  assert.equal(ignored.code, 0);
+  assert.match(ignored.out, /Not used/);
+
+  const empty = await runClient(['summary'], { env });
+  assert.equal(empty.code, 1, 'the agent learns it sent nothing');
+  const long = await runClient(['summary'], { env, input: 'x'.repeat(4001) });
+  assert.equal(long.code, 1);
+  assert.match(long.err, /at most 4000/);
 });

@@ -19,7 +19,8 @@ import { APPS, PAGES, loopConfig, saveChoice, savedChoice, shownTitle } from './
 import {
   iconPlay, iconStop, iconRefresh,
   iconExternal, iconTerminal, iconSparkle, iconCopy, iconCheck,
-  iconBranch, iconChevron, iconPencil, iconSend, iconMore, iconPlus, iconTrash, iconClose
+  iconBranch, iconChevron, iconPencil, iconSend, iconMore, iconPlus, iconTrash, iconClose,
+  iconUndo, iconHistory, iconWarning
 } from './icons.js';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -61,6 +62,9 @@ function detectLanguage(filename) {
 }
 
 // Tab-title spinner while the agent is working.
+// The Description of the uncommitted work (docs/summary-view.md) when there is none.
+const EMPTY_SUMMARY = Object.freeze({ text: '', edited: false, at: null });
+
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const SPINNER_INTERVAL_MS = 250;
 
@@ -115,7 +119,11 @@ class LoopProjectScreen extends LitElement {
     _waking: { state: true },
     _agentBusy: { state: true },
     _stopping: { state: true },
-    _commitMsg: { state: true },
+    _sidebarMode: { state: true },
+    _summary: { state: true },
+    _history: { state: true },
+    _discarding: { state: true },
+    _restoring: { state: true },
     _activeTab: { state: true },
     _committing: { state: true },
     _committed: { state: true },
@@ -446,6 +454,156 @@ class LoopProjectScreen extends LitElement {
       color: var(--fg-3);
       font-size: 12px;
     }
+
+    /* Summary | Files & Git (docs/summary-view.md) */
+    .view-switch-wrap {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--line-soft);
+      flex-shrink: 0;
+    }
+    .view-switch-wrap + .collapsible-section { border-top: none; }
+    .view-switch {
+      display: flex;
+      gap: 2px;
+      padding: 3px;
+      background: var(--bg-1);
+      border: 1px solid var(--line-soft);
+      border-radius: var(--radius);
+    }
+    .view-switch button {
+      flex: 1;
+      height: 28px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--fg-2);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .view-switch button:hover { color: var(--fg-1); }
+    .view-switch button.on { background: var(--bg-3); color: var(--fg-0); font-weight: 500; }
+
+    /* The Summary view */
+    .summary {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px 12px;
+      flex-shrink: 0;
+      font-size: 13px;
+    }
+    .summary-status { display: flex; align-items: center; gap: 8px; }
+    .summary-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--add); flex-shrink: 0; }
+    .summary-dot.unsaved { background: var(--mod); }
+    .summary-dot.conflict { background: var(--del); }
+    .summary-state { font-weight: 600; font-size: 14px; }
+    .summary-when { margin-left: auto; color: var(--fg-2); font-size: 12px; white-space: nowrap; }
+    .summary-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      background: var(--bg-1);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .summary-label { font-weight: 500; }
+    .summary-text {
+      min-height: 150px;
+      resize: vertical;
+      padding: 10px;
+      background: var(--bg-0);
+      color: var(--fg-0);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      font: inherit;
+      font-size: 13px;
+      line-height: 1.5;
+      outline: none;
+    }
+    .summary-text:focus { border-color: var(--accent); }
+    .summary-text::placeholder { color: var(--fg-3); }
+    .summary-actions, .summary-empty-actions { display: flex; gap: 8px; }
+    .summary-empty-actions { flex-direction: column; align-self: stretch; margin-top: 8px; }
+    .summary-save, .summary-undo {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 40px;
+      padding: 0 12px;
+      border-radius: var(--radius);
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .summary-save { background: var(--accent); color: var(--accent-fg); border: none; font-weight: 600; }
+    .summary-undo { background: transparent; color: var(--fg-1); border: 1px solid var(--line); }
+    .summary-save:hover:not(:disabled) { opacity: 0.88; }
+    .summary-undo:hover:not(:disabled) { background: var(--bg-2); }
+    .summary-save:disabled, .summary-undo:disabled { opacity: 0.45; cursor: not-allowed; }
+    .summary-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 20px 14px;
+      text-align: center;
+      border: 1px dashed var(--line);
+      border-radius: 10px;
+    }
+    .summary-empty.conflict {
+      border-color: oklch(0.72 0.18 25 / 0.45);
+      background: oklch(0.72 0.18 25 / 0.06);
+    }
+    .summary-empty-icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+    }
+    .summary-empty-icon.ok { color: var(--add); background: oklch(0.78 0.16 145 / 0.14); }
+    .summary-empty-icon.bad { color: var(--del); background: oklch(0.72 0.18 25 / 0.16); }
+    .summary-empty-title { font-weight: 500; }
+    .summary-empty-sub { color: var(--fg-2); font-size: 12.5px; max-width: 280px; }
+
+    .versions { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+    .versions-head { display: flex; align-items: center; min-height: 30px; margin-bottom: 4px; font-weight: 600; }
+    .summary-sync { margin-left: auto; gap: 6px; font-size: 12px; }
+    .summary-sync svg { width: 13px; height: 13px; }
+    .version { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--radius); }
+    .version.latest { background: var(--bg-1); }
+    .version-main { flex: 1; min-width: 0; }
+    .version-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .version-when { color: var(--fg-2); font-size: 12px; }
+    .version-tag {
+      font-size: 11px;
+      color: var(--accent);
+      border: 1px solid oklch(0.84 0.18 130 / 0.4);
+      border-radius: 99px;
+      padding: 0 8px;
+    }
+    .version-restore {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      flex-shrink: 0;
+      border: 1px solid var(--line-soft);
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--fg-1);
+      cursor: pointer;
+    }
+    .version-restore:hover:not(:disabled) { background: var(--bg-2); }
+    .version-restore:disabled { opacity: 0.35; cursor: not-allowed; }
+    .versions-none { color: var(--fg-2); padding: 4px 8px; }
+    .versions-more { align-self: flex-start; margin-top: 4px; font-size: 12px; }
 
     /* File tree */
     .file-tree {
@@ -1744,7 +1902,13 @@ class LoopProjectScreen extends LitElement {
     this._running = false;
     this._asleep = false;
     this._waking = false;
-    this._commitMsg = '';
+    // 'summary' (the default) or 'git': docs/summary-view.md.
+    this._sidebarMode = this._loadPref('sidebarMode', 'summary');
+    this._summary = EMPTY_SUMMARY;
+    this._history = null;
+    this._historyAll = false;
+    this._discarding = false;
+    this._restoring = false;
     this._activeTab = 'agent';
     this._committing = false;
     this._committed = false;
@@ -1917,6 +2081,7 @@ class LoopProjectScreen extends LitElement {
       this._stopping = this.project.status === 'stopping';
       if (reconnect) {
         this._loadChanges();
+        this._loadHistory();
         this._loadFileTree();
         this._loadWorkstreams();
         this._loadSharedFiles();
@@ -2028,7 +2193,9 @@ class LoopProjectScreen extends LitElement {
     this._memoryNotice = null;
     this._stale = false;
     this._buildError = '';
-    this._commitMsg = '';
+    this._summary = EMPTY_SUMMARY;
+    this._history = null;     // { versions: [{ sha, subject, time }], total }
+    this._historyAll = false;
     this._gitError = null;
     this._committed = false;
     this._claudeLink = null;
@@ -3391,9 +3558,12 @@ class LoopProjectScreen extends LitElement {
     this._sse.addEventListener('open', () => {
       this._syncRunState();
     });
-    this._sse.addEventListener('changes', (e) => { this._files = JSON.parse(e.data); });
+    this._sse.addEventListener('changes', (e) => { this._files = JSON.parse(e.data); this._historySoon(); });
     // Git state (branch ahead/behind) moves with commits made outside the UI too.
-    this._sse.addEventListener('remote-status', (e) => { this._remoteStatus = JSON.parse(e.data); });
+    this._sse.addEventListener('remote-status', (e) => { this._remoteStatus = JSON.parse(e.data); this._historySoon(); });
+    // The Description: the agent's, another page's edit, or cleared by a
+    // commit. Not while this page has an edit on its way.
+    this._sse.addEventListener('summary', (e) => { if (!this._summaryTimer) this._summary = JSON.parse(e.data); });
     this._sse.addEventListener('files', (e) => { this._fileTree = JSON.parse(e.data); });
     this._sse.addEventListener('status', (e) => {
       const { status, detail } = JSON.parse(e.data);
@@ -4341,6 +4511,19 @@ class LoopProjectScreen extends LitElement {
         </div>
       `;
     }
+    if (d.type === 'discard-changes') {
+      return html`
+        <div class="dialog-title">Undo changes</div>
+        <div class="dialog-body">
+          Throw away every change since your last save? This can't be undone.
+        </div>
+        <div class="dialog-actions">
+          <button class="dialog-btn" @click=${() => this._dialog = null}>Cancel</button>
+          <button class="dialog-btn dialog-btn-danger" ?disabled=${this._discarding}
+            @click=${this._discard}>${this._discarding ? 'Undoing…' : 'Undo changes'}</button>
+        </div>
+      `;
+    }
     if (d.type === 'delete-workstream') {
       return html`
         <div class="dialog-title">Delete Workstream</div>
@@ -4518,7 +4701,7 @@ class LoopProjectScreen extends LitElement {
       if (res.ok) {
         this._identityNeeded = false;
         // Retry the commit now that identity is set
-        await this._commit();
+        await this._commit({ all: this._lastCommitAll });
       }
     } catch (e) {
       console.error('Failed to save identity', e);
@@ -4550,14 +4733,222 @@ class LoopProjectScreen extends LitElement {
     const label = this._remoteStatus?.hasUpstream === false ? 'Publish failed' : 'Sync failed';
     try {
       const res = await fetch(`/api/projects/${this.project.id}/sync`, { method: 'POST' });
-      if (!(await this._checkGitResponse(res, label))) return;
+      if (!(await this._checkGitResponse(res, label))) {
+        // A conflict is shown where it is, not as an error.
+        if (res.status === 409) { this._gitError = null; await this._loadChanges(); }
+        return;
+      }
       await this._loadChanges();
+      this._loadHistory();
     } catch (e) {
       console.error('Failed to sync', e);
       this._gitError = { label, message: e.message };
     } finally {
       this._syncing = false;
     }
+  }
+
+  // --- The Summary view (docs/summary-view.md) -----------------------------
+
+  _setSidebarMode(mode) {
+    this._sidebarMode = mode;
+    this._savePref('sidebarMode', mode);
+    if (mode === 'git' && this._filesOpen) this._loadFileTree();
+  }
+
+  // The user's edit of the Description, shared by both views. Saved after a
+  // pause; incoming ones wait until it is.
+  _editSummary(text) {
+    this._summary = { ...this._summary, text, edited: true };
+    clearTimeout(this._summaryTimer);
+    this._summaryTimer = setTimeout(() => this._flushSummary(), 600);
+  }
+
+  async _flushSummary() {
+    if (!this._summaryTimer || !this.project) return;
+    clearTimeout(this._summaryTimer);
+    const text = this._summary.text;
+    try {
+      const res = await fetch(`/api/projects/${this.project.id}/summary`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      if (res.ok && this._summary.text === text) this._summary = await res.json();
+    } catch (e) {
+      console.error('Failed to save the description', e);
+    } finally {
+      if (this._summary.text === text) this._summaryTimer = null;
+    }
+  }
+
+  // Save with no description: say which files.
+  _fallbackMessage() {
+    const names = this._files.map(f => f.path.split('/').pop());
+    if (!names.length) return 'Save changes';
+    return names.length <= 3 ? `Update ${names.join(', ')}` : `Update ${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+  }
+
+  async _loadHistory() {
+    if (!this.project) return;
+    const id = this.project.id;
+    try {
+      const res = await fetch(`/api/projects/${id}/history?limit=${this._historyAll ? 200 : 5}`);
+      if (res.ok && this.project?.id === id) this._history = await res.json();
+    } catch (e) {
+      console.error('Failed to load saved versions', e);
+    }
+  }
+
+  // Commits can come from anywhere (the agent, the terminal), and show up as
+  // changes or remote-status events, which come in bursts.
+  _historySoon() {
+    clearTimeout(this._historyTimer);
+    this._historyTimer = setTimeout(() => this._loadHistory(), 1500);
+  }
+
+  async _discard() {
+    if (!this.project || this._discarding) return;
+    this._discarding = true;
+    this._gitError = null;
+    try {
+      const res = await fetch(`/api/projects/${this.project.id}/discard`, { method: 'POST' });
+      if (!(await this._checkGitResponse(res, 'Undo failed'))) return;
+      clearTimeout(this._summaryTimer);
+      this._summaryTimer = null;
+      this._summary = EMPTY_SUMMARY;
+      await this._loadChanges();
+    } catch (e) {
+      this._gitError = { label: 'Undo failed', message: e.message };
+    } finally {
+      this._discarding = false;
+      if (this._dialog?.type === 'discard-changes') this._dialog = null;
+    }
+  }
+
+  // Go back to a version: its files become unsaved changes.
+  async _restore(version) {
+    if (!this.project || this._restoring) return;
+    this._restoring = true;
+    this._gitError = null;
+    try {
+      const res = await fetch(`/api/projects/${this.project.id}/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sha: version.sha }),
+      });
+      if (await this._checkGitResponse(res, 'Going back failed')) await this._loadChanges();
+    } catch (e) {
+      this._gitError = { label: 'Going back failed', message: e.message };
+    } finally {
+      this._restoring = false;
+    }
+  }
+
+  _askAgentToFix() {
+    const files = this._files.filter(f => f.conflict).map(f => f.path);
+    this._sendToAgent(`Syncing stopped on a merge conflict in ${files.join(', ')}. Resolve the conflicts, keeping what both sides meant, and stage the files. Don't commit: I'll save it.`);
+  }
+
+  // "Today, 2:14 PM", "Yesterday, 4:40 PM", else the date.
+  _formatVersionTime(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((day(new Date()) - day(d)) / 86400000);
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (days === 0) return `Today, ${time}`;
+    if (days === 1) return `Yesterday, ${time}`;
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(days > 300 ? { year: 'numeric' } : {}) });
+  }
+
+  _renderSidebarSwitch() {
+    const tab = (mode, label) => html`<button role="tab" aria-selected=${this._sidebarMode === mode ? 'true' : 'false'}
+      class=${this._sidebarMode === mode ? 'on' : ''} @click=${() => this._setSidebarMode(mode)}>${label}</button>`;
+    return html`<div class="view-switch-wrap"><div class="view-switch" role="tablist" aria-label="Sidebar view">${tab('summary', 'Summary')}${tab('git', 'Files & Git')}</div></div>`;
+  }
+
+  _renderSummary() {
+    const conflicts = this._files.filter(f => f.conflict);
+    const state = conflicts.length ? 'conflict' : this._files.length ? 'unsaved' : 'clean';
+    const versions = this._history?.versions ?? [];
+    const total = this._history?.total ?? 0;
+    const latest = versions[0];
+    const rs = this._remoteStatus;
+    const publish = rs?.hasUpstream === false;
+    return html`
+      <div class="summary">
+        <div class="summary-status">
+          <span class="summary-dot ${state}"></span>
+          <span class="summary-state">${state === 'conflict' ? 'Merge conflict' : state === 'unsaved' ? 'Unsaved changes' : 'All changes saved'}</span>
+          ${state === 'unsaved' && latest ? html`<span class="summary-when">since ${this._formatVersionTime(latest.time)}</span>` : ''}
+        </div>
+
+        ${state === 'unsaved' ? html`
+          <div class="summary-card">
+            <label class="summary-label" for="summary-text">Description</label>
+            <textarea id="summary-text" class="summary-text"
+              placeholder="The agent describes its changes here when it finishes. You can also write your own."
+              .value=${this._summary.text}
+              @input=${e => this._editSummary(e.target.value)}></textarea>
+            ${this._identityNeeded ? this._renderIdentityCard() : ''}
+            <div class="summary-actions">
+              <button class="summary-save" ?disabled=${this._committing} @click=${() => this._commit({ all: true })}>
+                ${iconCheck}${this._committing ? 'Saving…' : 'Save'}</button>
+              <button class="summary-undo" ?disabled=${this._discarding} @click=${() => { this._dialog = { type: 'discard-changes' }; }}>
+                ${iconUndo}Undo changes</button>
+            </div>
+          </div>
+        ` : state === 'clean' ? html`
+          <div class="summary-empty">
+            <div class="summary-empty-icon ok">${iconCheck}</div>
+            <div class="summary-empty-title">No changes since your last save</div>
+            <div class="summary-empty-sub">When the agent changes something, a description of it shows up here, ready to save.</div>
+          </div>
+        ` : html`
+          <div class="summary-empty conflict">
+            <div class="summary-empty-icon bad">${iconWarning}</div>
+            <div class="summary-empty-title">Your changes clash with changes made elsewhere</div>
+            <div class="summary-empty-sub">Switch to the Files &amp; Git view, or ask the agent to fix the merge conflict.</div>
+            <div class="summary-empty-actions">
+              <button class="summary-save" @click=${this._askAgentToFix}>Ask the agent to fix it</button>
+              <button class="summary-undo" @click=${() => this._setSidebarMode('git')}>Open Files &amp; Git</button>
+            </div>
+          </div>
+        `}
+
+        <div class="versions">
+          <div class="versions-head">
+            <span>Saved versions</span>
+            ${rs ? html`
+              <button class="sync-btn summary-sync" ?disabled=${this._syncing || state === 'conflict'}
+                title=${state === 'conflict' ? 'Fix the conflict first' : publish ? 'Push this branch and set its upstream' : 'Get newer versions, and send yours'}
+                @click=${this._sync}>
+                ${iconRefresh}${this._syncing ? (publish ? 'Publishing…' : 'Syncing…') : (publish ? 'Publish' : 'Sync')}
+                ${rs.ahead > 0 || rs.behind > 0 ? html`<span class="remote-counts">
+                  ${rs.ahead > 0 ? html`<span class="remote-ahead">↑${rs.ahead}</span>` : ''}
+                  ${rs.behind > 0 ? html`<span class="remote-behind">↓${rs.behind}</span>` : ''}
+                </span>` : ''}
+              </button>` : ''}
+          </div>
+          ${!this._history ? '' : versions.length === 0 ? html`<div class="versions-none">Nothing saved yet.</div>` : versions.map((v, i) => html`
+            <div class="version ${i === 0 ? 'latest' : ''}">
+              <div class="version-main">
+                <div class="version-title" title=${v.subject}>${v.subject}</div>
+                <div class="version-when">${this._formatVersionTime(v.time)}</div>
+              </div>
+              ${i === 0 ? html`<span class="version-tag">Latest</span>` : html`
+                <button class="version-restore" aria-label="Go back to this version"
+                  title=${state === 'clean' ? 'Go back to this version' : 'Save or undo your changes first'}
+                  ?disabled=${state !== 'clean' || this._restoring}
+                  @click=${() => this._restore(v)}>${iconHistory}</button>`}
+            </div>
+          `)}
+          ${total > versions.length ? html`<button class="link-btn versions-more"
+            @click=${() => { this._historyAll = true; this._loadHistory(); }}>Show all ${total} versions</button>` : ''}
+        </div>
+      </div>
+    `;
   }
 
   _staged() { return this._files.filter(f => f.staged); }
@@ -4677,25 +5068,29 @@ class LoopProjectScreen extends LitElement {
     } catch { /* ignore */ }
   }
 
-  async _commit() {
-    if (!this.project || !this._commitMsg.trim()) return;
+  // Commit what's staged (Files & Git), or with `all` everything (the Summary
+  // view's Save), with the Description as the message.
+  async _commit({ all = false } = {}) {
+    if (!this.project) return;
+    const message = this._summary.text.trim() || (all ? this._fallbackMessage() : '');
+    if (!message) return;
     const staged = this._staged();
-    if (staged.length === 0) return;
+    if (!all && staged.length === 0) return;
+    this._lastCommitAll = all;
     this._committing = true;
     this._gitError = null;
     try {
+      await this._flushSummary();
       const res = await fetch(`/api/projects/${this.project.id}/commit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: this._commitMsg.trim(),
-          paths: staged.map(f => f.path),
-        }),
+        body: JSON.stringify({ message, all }),
       });
       const result = await res.json().catch(() => ({}));
       if (res.ok && result.ok) {
-        this._files = this._files.filter(f => !f.staged);
-        this._commitMsg = '';
+        this._files = all ? [] : this._files.filter(f => !f.staged);
+        this._summary = EMPTY_SUMMARY;
+        this._loadHistory();
         this._committed = true;
         this._identityNeeded = false;
         setTimeout(() => this._committed = false, 2500);
@@ -5164,6 +5559,39 @@ class LoopProjectScreen extends LitElement {
     });
   }
 
+  // The Git identity, asked for when a commit fails without one.
+  _renderIdentityCard() {
+    return html`
+      <div class="identity-card">
+        <div class="identity-card-title">Git identity required</div>
+        <div class="identity-card-sub">Set your name and email to commit.</div>
+        <div class="identity-inputs">
+          <input
+            class="identity-input"
+            type="text"
+            placeholder="Your name"
+            .value=${this._identityName}
+            @input=${e => this._identityName = e.target.value}
+            @keydown=${e => e.key === 'Enter' && this._saveIdentity()}
+          />
+          <input
+            class="identity-input"
+            type="email"
+            placeholder="you@example.com"
+            .value=${this._identityEmail}
+            @input=${e => this._identityEmail = e.target.value}
+            @keydown=${e => e.key === 'Enter' && this._saveIdentity()}
+          />
+        </div>
+        <button
+          class="identity-save-btn"
+          ?disabled=${!this._identityName.trim() || !this._identityEmail.trim() || this._savingIdentity}
+          @click=${this._saveIdentity}
+        >${this._savingIdentity ? 'Saving…' : 'Save & commit'}</button>
+      </div>
+    `;
+  }
+
   _renderSidebar(asTab = false) {
     const staged = this._staged();
     const unstaged = this._unstaged();
@@ -5173,7 +5601,9 @@ class LoopProjectScreen extends LitElement {
     return html`
       <div class="sidebar ${asTab ? 'as-tab' : ''}" style=${asTab ? '' : `width:${this._sidebarWidth}px`}>
         ${asTab && this.project?.hasCompose ? html`<div class="sidebar-top">${this._renderEnvs()}</div>` : ''}
+        ${this._renderSidebarSwitch()}
 
+        ${this._sidebarMode === 'summary' ? this._renderSummary() : html`
         <div class="collapsible-section">
           <div class="section-header" @click=${() => this._changesOpen = !this._changesOpen}>
             <div class="section-header-left">
@@ -5218,40 +5648,13 @@ class LoopProjectScreen extends LitElement {
             <div class="commit-box">
               <textarea
                 class="commit-textarea"
+                aria-label="Description"
                 placeholder="${staged.length > 0 ? 'Commit message…' : 'Stage files to commit'}"
-                .value=${this._commitMsg}
-                @input=${e => this._commitMsg = e.target.value}
+                .value=${this._summary.text}
+                @input=${e => this._editSummary(e.target.value)}
                 ?disabled=${staged.length === 0}
               ></textarea>
-              ${this._identityNeeded ? html`
-                <div class="identity-card">
-                  <div class="identity-card-title">Git identity required</div>
-                  <div class="identity-card-sub">Set your name and email to commit.</div>
-                  <div class="identity-inputs">
-                    <input
-                      class="identity-input"
-                      type="text"
-                      placeholder="Your name"
-                      .value=${this._identityName}
-                      @input=${e => this._identityName = e.target.value}
-                      @keydown=${e => e.key === 'Enter' && this._saveIdentity()}
-                    />
-                    <input
-                      class="identity-input"
-                      type="email"
-                      placeholder="you@example.com"
-                      .value=${this._identityEmail}
-                      @input=${e => this._identityEmail = e.target.value}
-                      @keydown=${e => e.key === 'Enter' && this._saveIdentity()}
-                    />
-                  </div>
-                  <button
-                    class="identity-save-btn"
-                    ?disabled=${!this._identityName.trim() || !this._identityEmail.trim() || this._savingIdentity}
-                    @click=${this._saveIdentity}
-                  >${this._savingIdentity ? 'Saving…' : 'Save & commit'}</button>
-                </div>
-              ` : ''}
+              ${this._identityNeeded ? this._renderIdentityCard() : ''}
               <div class="commit-row">
                 <div class="branch-indicator">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -5281,7 +5684,7 @@ class LoopProjectScreen extends LitElement {
                   ` : ''}
                   <button
                     class="commit-btn"
-                    ?disabled=${staged.length === 0 || !this._commitMsg.trim() || this._committing}
+                    ?disabled=${staged.length === 0 || !this._summary.text.trim() || this._committing}
                     @click=${this._commit}
                   >
                     ${this._committing ? 'Committing…' : `Commit${staged.length > 0 ? ` ${staged.length}` : ''}`}
@@ -5367,6 +5770,7 @@ class LoopProjectScreen extends LitElement {
             ${this._renderSearchResults()}
           ` : ''}
         </div>
+        `}
 
         <loop-status-bar .items=${this._statusItems()}
           @dismiss=${e => {

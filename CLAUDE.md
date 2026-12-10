@@ -63,7 +63,12 @@ Workstream rows live in the same `projects` array and additionally carry `parent
 | `POST` | `/api/projects` | Create a project. Body: `{ name*, repo, branch, template }`. Returns 201. |
 | `GET` | `/api/projects/:id` | Get a single project. |
 | `GET` | `/api/projects/:id/changes` | List pending file changes. |
-| `POST` | `/api/projects/:id/commit` | Commit staged changes. Body: `{ message }`. |
+| `POST` | `/api/projects/:id/commit` | Commit staged changes. Body: `{ message, all }`; `all: true` stages everything first (the Summary view's Save). Clears the Description. |
+| `GET` | `/api/projects/:id/summary` | The Description of the uncommitted work: `{ text, edited, at }` (see "The Summary view"). |
+| `PUT` | `/api/projects/:id/summary` | The user's edit: `{ text }` (sets `edited`; empty text clears it). |
+| `POST` | `/api/projects/:id/discard` | Undo changes: `git reset --hard HEAD` and `git clean -fd`. |
+| `GET` | `/api/projects/:id/history` | Saved versions: `?limit=` (default 20, at most 200) → `{ versions: [{ sha, subject, time }], total }`, newest first. |
+| `POST` | `/api/projects/:id/restore` | Go back to a version: `{ sha }`; its files become uncommitted changes (409 over uncommitted work). |
 | `POST` | `/api/projects/:id/run` | Start or stop the project's compose stack. Requires `docker-compose.yml` in the repo root. Returns `{ status }`. |
 | `POST` | `/api/projects/:id/sleep` | With `LOOP_STACK_SLEEP=1`: put the running dev stack to sleep; 409 `{ error }` with the reason it shouldn't (see "Sleeping dev stacks"). |
 | `POST` | `/api/projects/:id/wake` | With `LOOP_STACK_SLEEP=1`: wake it; answers `{ status, ready }` once its port accepts connections. |
@@ -256,6 +261,7 @@ Everything a sandbox tells Loop or asks of it goes over HTTP to Loop's own serve
 | `POST /show` | `{ what: "logs" \| "metrics", kind, range, q, name, caption }` | `loop-api.js show logs`, `show metrics` |
 | `POST /git-credential` | `{ host, owner }` → `{ username, password }` or `{}` | the git credential helper |
 | `POST /workspace-changed` | `{ git: bool }` | the workspace watcher |
+| `POST /summary` | `{ text }` (at most 4000 characters) → `{ applied }` | `loop-api.js summary` (see "The Summary view") |
 | `POST /memory-kill` | `{ session, name, processes, bytes, used, limit }` | the memory guard (see "Running out of memory") |
 | `POST /app-logs` | `{ kind: "dev"\|"release", q, range, before }` → the log history's answer, build lines included; `{ kind, q, build: true }` → the latest build's `{ kind, q, build: { n, running } \| null, lines }`, oldest first | `loop-api.js logs`, `logs --build` (see "Agent access to logs and metrics") |
 | `POST /app-metrics` | `{ what: "resources"\|"app-metrics"\|"app-metric", range, name, type, kind }` | `loop-api.js metrics` |
@@ -414,6 +420,14 @@ The **Logs** page shows dev's output or the release's: **Live**, or, with `LOOP_
 - **Builds** are kept by Loop: each Run/Restart's and each deploy's output in `/data/<id>/build-logs` (the newest 20 and 50, at most 1 MB each), and each build of the project's tools (its sandbox image; the newest 10, copied from the session's PTY script by `followStart()`), which the Logs page shows as **Tools** (`GET /api/projects/:id/tools-log`, the latest), also for a project with no compose file. All of it is outside the repo and every sandbox mount. `log-merge.js` puts them among the history's lines, for the page and the agent alike.
 - **Live** is the dev stack's SSE stream (`log-manager.js`), or the release's recent output, polled.
 - **History**: Loop collects and stores no app output. Something that reads the stack and release pods' container logs keeps it, and answers `GET <url>/search?project=&kind=&q=&service=&start=&end=&limit=` (times in ms; `kind` absent means both; `service` repeats, absent means all) with `{ lines: [{ time, msg, kind, service }], more }` newest first, optionally with `notice` (a sentence the page shows, e.g. that lines were dropped), `off: true` (it keeps nothing for this Loop) and `manageUrl` (an http(s) link where that's changed). Optionally it also answers `GET <url>/counts` (the same filters, plus `step` in ms) with `{ counts, matches? }`, lines per step, for the chart above the lines; a 404 means no chart. `LOOP_LOGS_TOKEN_FILE` is sent as bearer, as for the GitHub broker. A 400 or 429 answer's `error` is shown as is; anything else is "not available right now".
+
+### The Summary view — `docs/summary-view.md`
+
+The Work page's sidebar has two views, **Summary** (the default) and **Files & Git** (changes, files, search), switched at its top and remembered per browser (`loop.sidebarMode`). Summary shows no files: the state of the work (unsaved changes, all saved, or a merge conflict), the **Description**, **Save** (`commit { all: true }`; it doesn't push) and **Undo changes**, and the saved versions (commits) with **Go back** and **Sync**.
+
+The Description is one text per project row (`changeSummary: { text, edited, at }`), shared by both views (it's Files & Git's commit message). The agent writes it at the end of each turn that leaves uncommitted work (`loop-api.js summary`, text on stdin; `AGENT_INSTRUCTIONS` says so), until the user edits it (`edited`). Any commit clears it, partial ones and the terminal's included, as do Undo and a clean working tree (the file watcher). SSE `summary` events carry it, also in the `/events` snapshot.
+
+**Sync merges** (`git merge --no-edit @{u}`, with the Git identity Loop commits with), and leaves a conflict in progress: change entries carry `conflict: true` for unmerged files, Sync answers 409 `{ conflict: true }`, the Summary view says so and offers to ask the agent, and Sync refuses while a merge is in progress.
 
 ### Project pages — `loop-project-screen.js`, `project-views.js`
 
