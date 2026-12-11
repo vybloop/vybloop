@@ -11,6 +11,9 @@
 // gives, as before. Also: what to say when there's no room for a pod.
 
 export const POD_KINDS = ['agent', 'shell', 'dev', 'release', 'buildkit'];
+// On a stack pod: each container's resources as Loop created it, as JSON
+// keyed by container name (compose.js), for waking it (stack-sleep.js).
+export const GIVEN_RESOURCES = 'loop.app/resources';
 const FIELDS = ['requests', 'limits'];
 const NAMES = ['cpu', 'memory'];
 

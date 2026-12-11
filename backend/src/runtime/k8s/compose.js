@@ -24,7 +24,7 @@
 // with a storage claim it is the whole claim, so stack-plan.js also refuses
 // bind mounts that resolve outside the repo before the pod is made.
 
-import { applyPodResources } from './resources.js';
+import { applyPodResources, GIVEN_RESOURCES } from './resources.js';
 
 // Keys handled per service. Anything else in a service is an error.
 const SERVICE_KEYS = new Set([
@@ -506,6 +506,11 @@ export function translateStack(model, ctx) {
   // ctx.podResources (tests): the settings by kind, instead of LOOP_POD_RESOURCES.
   if (ctx.podResources) applyPodResources(spec, stack, ctx.podResources[stack]);
   else applyPodResources(spec, stack);
+  // What each container was given, as it was given: a running pod's
+  // resources can be changed in place (an in-place resize), and waking a
+  // sleeping stack recreates the pod from the running one (stack-sleep.js).
+  const given = Object.fromEntries([...(spec.initContainers || []), ...spec.containers]
+    .filter(c => c.resources).map(c => [c.name, c.resources]));
 
   return {
     builds: ordered,
@@ -515,11 +520,12 @@ export function translateStack(model, ctx) {
       metadata: {
         name: ctx.podName || stackPodName(ctx.projectId),
         labels,
-        ...(ctx.annotations || namedVolumes.length || scrape ? {
+        ...(ctx.annotations || namedVolumes.length || scrape || Object.keys(given).length ? {
           annotations: {
             ...scrape?.annotations,
             ...ctx.annotations,
             ...(namedVolumes.length ? { 'loop.volumes': JSON.stringify(namedVolumes) } : {}),
+            ...(Object.keys(given).length ? { [GIVEN_RESOURCES]: JSON.stringify(given) } : {}),
           },
         } : {}),
       },

@@ -10,7 +10,7 @@ import { kubectl, getOrNull } from './kubectl.js';
 import { stackPodName } from './compose.js';
 import { createWithRoom } from './room.js';
 import { podState, deletePod } from './stacks.js';
-import { outOfCapacity, capacityError } from './resources.js';
+import { outOfCapacity, capacityError, GIVEN_RESOURCES } from './resources.js';
 
 export const STATE = 'loop.app/state';
 export const SAVED_POD = 'loop.app/pod';
@@ -18,11 +18,19 @@ export const SAVED_POD = 'loop.app/pod';
 const refuse = (reason) => Object.assign(new Error(reason), { status: 409, userMessage: reason });
 
 // The pod to create on wake, from the running one: what Loop created, without
-// what the cluster filled in (where it ran, its token volume, priority).
+// what the cluster filled in (where it ran, its token volume, priority), and
+// with the resources Loop gave each container (GIVEN_RESOURCES): a resize
+// while it ran (lower CPU limits, say) isn't carried over.
 export function wakeManifest(p) {
   const { nodeName, priority, serviceAccount, ...spec } = p.spec;
   const token = new Set((spec.volumes || []).filter(v => /^kube-api-access-/.test(v.name)).map(v => v.name));
-  const unmount = c => ({ ...c, volumeMounts: (c.volumeMounts || []).filter(m => !token.has(m.name)) });
+  let given = {};
+  try { given = JSON.parse(p.metadata.annotations?.[GIVEN_RESOURCES] || '{}'); } catch { /* as it runs */ }
+  const unmount = c => ({
+    ...c,
+    volumeMounts: (c.volumeMounts || []).filter(m => !token.has(m.name)),
+    ...(given[c.name] ? { resources: given[c.name] } : {}),
+  });
   return {
     apiVersion: 'v1',
     kind: 'Pod',

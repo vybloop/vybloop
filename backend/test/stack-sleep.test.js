@@ -2,6 +2,7 @@ import './setup.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { wakeManifest, isAsleep, STATE, SAVED_POD } from '../src/runtime/k8s/stack-sleep.js';
+import { GIVEN_RESOURCES } from '../src/runtime/k8s/resources.js';
 
 test('the pod to wake keeps what Loop created and drops what the cluster added', () => {
   const live = {
@@ -27,6 +28,23 @@ test('the pod to wake keeps what Loop created and drops what the cluster added',
   assert.deepEqual(m.spec.containers[0].volumeMounts, [{ name: 'data', mountPath: '/data' }]);
   assert.deepEqual(m.spec.initContainers[0].volumeMounts, []);
   assert.equal(m.spec.containers[0].image, 'r/web@sha256:2');
+});
+
+test('the pod to wake gets the resources Loop gave it, not a resize made while it ran', () => {
+  const given = { web: { requests: { cpu: '100m' }, limits: { cpu: '2', memory: '1Gi' } } };
+  const live = {
+    metadata: { name: 'stack-demo', annotations: { [GIVEN_RESOURCES]: JSON.stringify(given) } },
+    spec: { containers: [
+      { name: 'web', image: 'w', resources: { requests: { cpu: '100m' }, limits: { cpu: '300m', memory: '1Gi' } } },
+      { name: 'side', image: 's', resources: { limits: { cpu: '50m' } } },
+    ] },
+  };
+  const m = wakeManifest(live);
+  assert.deepEqual(m.spec.containers[0].resources, given.web);
+  assert.deepEqual(m.spec.containers[1].resources, { limits: { cpu: '50m' } }, 'not recorded: as it runs');
+  assert.equal(m.metadata.annotations[GIVEN_RESOURCES], JSON.stringify(given), 'kept for the next sleep');
+  const old = wakeManifest({ ...live, metadata: { name: 'stack-demo' } });
+  assert.deepEqual(old.spec.containers[0].resources.limits.cpu, '300m', 'a pod from before: as it runs');
 });
 
 test('asleep only with both annotations', () => {
