@@ -1,4 +1,7 @@
-FROM ubuntu:24.04
+# Pinned: this file's hash is the image's tag, so a new digest here is what
+# rebuilds the image, the packages below included. The tag's digest now:
+#   docker buildx imagetools inspect ubuntu:24.04 --format '{{.Manifest.Digest}}'
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 # Node here is for projects and Loop's helper scripts (the Stop hook, the git
 # credential helper), not for the agent CLIs: those bring their own Node on the

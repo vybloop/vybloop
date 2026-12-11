@@ -32,7 +32,7 @@ export function buildkitSettings(env = process.env) {
   return {
     pod: env.LOOP_BUILDKIT === 'pod',
     addr: env.LOOP_BUILDKIT_ADDR || 'unix:///run/buildkit/buildkitd.sock',
-    image: env.LOOP_BUILDKIT_IMAGE || 'moby/buildkit:v0.35.1-rootless',
+    image: env.LOOP_BUILDKIT_IMAGE || 'moby/buildkit:v0.35.2-rootless',
     idleMinutes: Number(env.LOOP_BUILDKIT_IDLE_MINUTES || 10),
     cache: env.LOOP_BUILDKIT_CACHE || '10GB',
     memory: env.LOOP_BUILDKIT_MEMORY || '',

@@ -3,6 +3,10 @@
 # the repo root as the context. There's no container runtime in here:
 # sandboxes and stacks are pods, created with kubectl through Loop's
 # ServiceAccount.
+#
+# Base images are pinned by digest and tools by version, so a build gives the
+# same thing everywhere and updates are commits. A tag's digest now:
+#   docker buildx imagetools inspect node:22-bookworm-slim --format '{{.Manifest.Digest}}'
 
 # Standalone docker-compose, used only as the compose parser (`config`).
 FROM scratch AS compose-amd64
@@ -15,10 +19,10 @@ ARG TARGETARCH
 FROM compose-${TARGETARCH} AS compose
 
 # kubectl within one minor version of the cluster (k3s v1.37).
-FROM registry.k8s.io/kubectl:v1.37.3 AS kubectl
-FROM moby/buildkit:v0.35.1 AS buildkit
+FROM registry.k8s.io/kubectl:v1.37.4 AS kubectl
+FROM moby/buildkit:v0.35.2 AS buildkit
 
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS frontend-builder
 WORKDIR /build
 COPY frontend/package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
@@ -26,14 +30,14 @@ COPY frontend/ ./
 RUN npm run build
 
 # node-pty is a native module: build it with the toolchain, ship without it.
-FROM node:22-bookworm-slim AS backend-builder
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS backend-builder
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY backend/package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
 
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 # git: clones, commits and pushes run in Loop itself. tmux: terminalMode=tmux.
 # util-linux: flock, shared by two sessions building the same sandbox image.
 RUN apt-get update && apt-get install -y --no-install-recommends git tmux ca-certificates util-linux \

@@ -371,7 +371,7 @@ Off or defaulted for a normal install; set in Loop's environment (`k8s/instance/
 | `LOOP_BUILDKIT_CACHE` | `10GB` | With `LOOP_BUILDKIT=pod`: the cache size BuildKit's GC keeps. |
 | `LOOP_BUILDKIT_MEMORY` | — | With `LOOP_BUILDKIT=pod`: the pod's memory limit (e.g. `4Gi`); a build that needs more fails out of memory. |
 | `LOOP_BUILDKIT_UNCONFINED` | — | With `LOOP_BUILDKIT=pod`: `1` runs it with seccomp and AppArmor unconfined, which rootless BuildKit needs under runc (not under gVisor). Loop's own admission policy (install.sh) forbids it. |
-| `LOOP_BUILDKIT_IMAGE` | `moby/buildkit:v0.35.1-rootless` | With `LOOP_BUILDKIT=pod`: the image it runs. |
+| `LOOP_BUILDKIT_IMAGE` | `moby/buildkit:v0.35.2-rootless` | With `LOOP_BUILDKIT=pod`: the image it runs. |
 | `LOOP_AUTH_ISSUER` | — | Turns on the login check (see "Login check"): requests need a JWT from this issuer. |
 | `LOOP_AUTH_AUDIENCE` | — | The `aud` the tokens must carry (required with the issuer). |
 | `LOOP_AUTH_JWKS_URL` / `LOOP_AUTH_PUBLIC_KEY` / `LOOP_AUTH_PUBLIC_KEY_PATH` | — | The issuer's keys: a JWK set URL, or one PEM public key. |

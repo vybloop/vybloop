@@ -372,7 +372,7 @@ fi
 if [ ! -x "$BUILDCTL" ]; then
   step "Downloading buildctl"
   mkdir -p "$REPO/bin"
-  curl -fsSL "https://github.com/moby/buildkit/releases/download/v0.35.1/buildkit-v0.35.1.linux-$(dpkg --print-architecture 2>/dev/null || echo amd64).tar.gz" \
+  curl -fsSL "https://github.com/moby/buildkit/releases/download/v0.35.2/buildkit-v0.35.2.linux-$(dpkg --print-architecture 2>/dev/null || echo amd64).tar.gz" \
     | tar -xz -C "$REPO/bin" --strip-components=1 bin/buildctl
 fi
 BUILDKIT_POD=$(kubectl -n loop-infra get pod -l app=buildkitd -o jsonpath='{.items[0].metadata.name}')
@@ -445,14 +445,16 @@ if [ "$ONLY_LOOP" = 0 ]; then
   else
     extra=()
     if [ -n "${LOOP_APT_MIRROR:-}" ]; then
-      # Swap the Dockerfile's `FROM ubuntu:24.04` for a copy pointed at the
-      # mirror (a named-context override), without editing the Dockerfile.
+      # Swap the Dockerfile's ubuntu for a copy pointed at the mirror (a
+      # named-context override, by exactly its FROM), without editing the
+      # Dockerfile.
       tmp=$(mktemp -d)
-      printf 'FROM ubuntu:24.04\nRUN sed -i "s|http://archive.ubuntu.com/ubuntu|%s|g; s|http://security.ubuntu.com/ubuntu|%s|g" /etc/apt/sources.list.d/ubuntu.sources\n' \
-        "$LOOP_APT_MIRROR" "$LOOP_APT_MIRROR" > "$tmp/Dockerfile"
+      UBUNTU=$(awk '$1 == "FROM" { print $2; exit }' "$REPO/inner-container/Dockerfile")
+      printf 'FROM %s\nRUN sed -i "s|http://archive.ubuntu.com/ubuntu|%s|g; s|http://security.ubuntu.com/ubuntu|%s|g" /etc/apt/sources.list.d/ubuntu.sources\n' \
+        "$UBUNTU" "$LOOP_APT_MIRROR" "$LOOP_APT_MIRROR" > "$tmp/Dockerfile"
       MIRRORED=$(build "$PREFIX/ubuntu-mirrored:24.04" "$tmp" "$tmp" Dockerfile) || exit 1
       rm -rf "$tmp"
-      extra=(--opt "context:ubuntu:24.04=docker-image://$MIRRORED")
+      extra=(--opt "context:$UBUNTU=docker-image://$MIRRORED")
       note "using apt mirror $LOOP_APT_MIRROR"
     fi
     build "$BASE_TAG" "$REPO/inner-container" "$REPO/inner-container" Dockerfile "${extra[@]}" >/dev/null
