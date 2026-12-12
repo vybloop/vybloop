@@ -366,6 +366,18 @@ test('storeSharedFile keeps exactly the declared bytes, or nothing', async () =>
   assert.equal(listSharedFiles('demo').length, 1);
 });
 
+test('shared files are previewed by kind: image, audio, video, else a download', async () => {
+  const { sharedFileKind, sharedMediaMime } = await import('../src/shared-files.js');
+  assert.equal(sharedFileKind('1.PNG'), 'image');
+  assert.equal(sharedFileKind('1.mp3'), 'audio');
+  assert.equal(sharedFileKind('1.webm'), 'video');
+  assert.equal(sharedFileKind('1.html'), 'file');
+  assert.equal(sharedFileKind('1'), 'file');
+  assert.equal(sharedMediaMime('1.mov'), 'video/quicktime');
+  assert.equal(sharedMediaMime('1.m4a'), 'audio/mp4');
+  assert.equal(sharedMediaMime('1.html'), null);
+});
+
 test('hook events carry the agent\'s session id from the hook input', async () => {
   calls.length = 0;
   const env = clientEnv('demo');

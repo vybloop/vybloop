@@ -98,6 +98,8 @@ const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'b
 
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'oga', 'opus', 'flac', 'm4a', 'aac', 'weba']);
 
+const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv']);
+
 // Files the agent shows that are previewed as text, up to this size.
 const TEXT_EXTENSIONS = new Set(['txt', 'log', 'csv', 'tsv', 'json', 'md', 'yaml', 'yml', 'toml', 'xml', 'sql', 'diff', 'patch', 'js', 'ts', 'py', 'sh', 'css', 'html']);
 const MAX_TEXT_PREVIEW = 256 * 1024;
@@ -1067,6 +1069,8 @@ class LoopProjectScreen extends LitElement {
     .shown-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--fg-0); }
     .shown-head .size { color: var(--fg-2); }
     .shown img { max-width: 100%; align-self: flex-start; cursor: zoom-in; background: var(--bg-2); }
+    .shown video { max-width: 100%; max-height: 100%; min-height: 0; align-self: flex-start; background: black; }
+    .shown audio { width: min(480px, 100%); }
     .shown pre { margin: 0; font: 12px/1.6 var(--font-mono); color: var(--fg-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 
     /* Dev and the release, in the top bar (on a phone, the project tab) */
@@ -1128,6 +1132,22 @@ class LoopProjectScreen extends LitElement {
 
     .audio-preview audio {
       width: min(480px, 100%);
+    }
+
+    .video-preview {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      overflow: hidden;
+    }
+
+    .video-preview video {
+      max-width: 100%;
+      max-height: 100%;
+      background: black;
     }
 
     .lightbox {
@@ -4255,6 +4275,8 @@ class LoopProjectScreen extends LitElement {
           <a class="text-btn framed" href=${this._sharedFileUrl(entry, { download: true })} download=${entry.name}>Download</a>
         </div>
         ${entry.kind === 'image' ? html`<img src=${this._sharedFileUrl(entry)} alt=${entry.caption || entry.name} @click=${() => { this._lightbox = entry; }}>`
+          : entry.kind === 'video' ? html`<video controls preload="metadata" src=${this._sharedFileUrl(entry)}></video>`
+          : entry.kind === 'audio' ? html`<audio controls preload="metadata" src=${this._sharedFileUrl(entry)}></audio>`
           : text !== undefined ? html`<pre>${text}</pre>` : ''}
       </div>`;
   }
@@ -4370,6 +4392,11 @@ class LoopProjectScreen extends LitElement {
     return AUDIO_EXTENSIONS.has(ext);
   }
 
+  _isVideoFile(path) {
+    const ext = path.split('.').pop()?.toLowerCase() ?? '';
+    return VIDEO_EXTENSIONS.has(ext);
+  }
+
   _isImageTab(tab) {
     return this._openImages.includes(tab);
   }
@@ -4416,8 +4443,8 @@ class LoopProjectScreen extends LitElement {
   }
 
   async _openFile(filePath) {
-    // Images and audio open in a preview tab instead of the editor.
-    if (this._isImageFile(filePath) || this._isAudioFile(filePath)) {
+    // Images, audio and video open in a preview tab instead of the editor.
+    if (this._isImageFile(filePath) || this._isAudioFile(filePath) || this._isVideoFile(filePath)) {
       if (!this._openImages.includes(filePath)) {
         this._openImages = [...this._openImages, filePath];
       }
@@ -6340,6 +6367,14 @@ class LoopProjectScreen extends LitElement {
                 preload="metadata"
                 src="/api/projects/${this.project.id}/image?path=${encodeURIComponent(this._activeTab)}"
               ></audio>
+            </div>
+          ` : this._isImageTab(this._activeTab) && this._isVideoFile(this._activeTab) ? html`
+            <div class="video-preview">
+              <video
+                controls
+                preload="metadata"
+                src="/api/projects/${this.project.id}/image?path=${encodeURIComponent(this._activeTab)}"
+              ></video>
             </div>
           ` : this._isImageTab(this._activeTab) ? html`
             <div style="display:flex;flex:1;min-height:0;align-items:center;justify-content:center;padding:16px;overflow:hidden">

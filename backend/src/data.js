@@ -142,7 +142,7 @@ export function getFileContent(id, filePath) {
 }
 
 // Absolute path of a regular file inside the repo, for streaming previews
-// (images, audio) with res.sendFile — which also handles Range requests.
+// (images, audio, video) with res.sendFile — which also handles Range requests.
 export function getMediaFilePath(id, filePath) {
   const base = gitDir(id);
   if (!existsSync(base)) return null;

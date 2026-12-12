@@ -88,7 +88,7 @@ import { getOrCreateWatcher, broadcastStatus, broadcastPorts, broadcastAgentDone
 import { installAgentHooks } from './agent-hooks.js';
 import {
   installShareTool, storeSharedFile, listSharedFiles, getSharedFile,
-  deleteSharedFile, clearSharedFiles, sharedImageMime, recordShownView,
+  deleteSharedFile, clearSharedFiles, sharedMediaMime, recordShownView,
 } from './shared-files.js';
 import { storeUpload, deleteUploadBatch, clearUploads } from './uploads.js';
 import { startCredentialBroker } from './git-credential-broker.js';
@@ -984,6 +984,8 @@ const MEDIA_MIME_TYPES = {
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.oga': 'audio/ogg',
   '.opus': 'audio/ogg; codecs=opus', '.flac': 'audio/flac', '.m4a': 'audio/mp4',
   '.aac': 'audio/aac', '.weba': 'audio/webm',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
+  '.mov': 'video/quicktime', '.ogv': 'video/ogg',
 };
 
 app.get('/api/projects/:id/image', async (req, res) => {
@@ -996,7 +998,7 @@ app.get('/api/projects/:id/image', async (req, res) => {
   const mime = MEDIA_MIME_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
   res.setHeader('Content-Type', mime);
   res.setHeader('Cache-Control', 'no-cache');
-  // sendFile serves Range requests, so an <audio> preview can seek.
+  // sendFile serves Range requests, so an <audio> or <video> preview can seek.
   res.sendFile(abs, { dotfiles: 'allow' });
 });
 
@@ -1015,12 +1017,13 @@ app.get('/api/projects/:id/shared-files/:file', async (req, res) => {
   if (!project) return res.status(404).json({ error: 'not found' });
   const shared = getSharedFile(req.params.id, req.params.file);
   if (!shared) return res.status(404).json({ error: 'file not found' });
-  const imageMime = sharedImageMime(req.params.file);
-  if (!imageMime || req.query.download) res.attachment(shared.name);
-  res.setHeader('Content-Type', imageMime ?? 'application/octet-stream');
+  const mediaMime = sharedMediaMime(req.params.file);
+  if (!mediaMime || req.query.download) res.attachment(shared.name);
+  res.setHeader('Content-Type', mediaMime ?? 'application/octet-stream');
   res.setHeader('Content-Security-Policy', 'sandbox');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  // sendFile serves Range requests, so audio and video can seek.
   res.sendFile(shared.path);
 });
 

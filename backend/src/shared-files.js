@@ -85,19 +85,35 @@ function safeFile(file) {
   return file;
 }
 
-const IMAGE_MIME = {
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
-  '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.avif': 'image/avif',
+// Files previewed in the page, and the types they're served with. Anything
+// else is only ever a download.
+const MEDIA = {
+  image: {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+    '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.avif': 'image/avif',
+  },
+  audio: {
+    '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.oga': 'audio/ogg',
+    '.opus': 'audio/ogg; codecs=opus', '.flac': 'audio/flac', '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac', '.weba': 'audio/webm',
+  },
+  video: {
+    '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
+    '.mov': 'video/quicktime', '.ogv': 'video/ogg',
+  },
 };
 
-export function isImageFile(file) {
-  return extname(file).toLowerCase() in IMAGE_MIME;
+// 'image', 'audio', 'video' or 'file', by extension.
+export function sharedFileKind(file) {
+  const ext = extname(file).toLowerCase();
+  return Object.keys(MEDIA).find(kind => ext in MEDIA[kind]) ?? 'file';
 }
 
-// Entries recorded before non-image files existed carry no `kind`.
+// A file's kind comes from its extension each time, so entries recorded
+// before a kind existed (no `kind`, or audio and video as 'file') get it.
 function withKind(entry) {
-  return entry.kind ? entry : { ...entry, kind: isImageFile(entry.file) ? 'image' : 'file' };
+  return entry.view ? entry : { ...entry, kind: sharedFileKind(entry.file) };
 }
 
 // Record a file the share tool just dropped. Returns the new entry, or null if
@@ -111,7 +127,7 @@ function recordSharedFile({ projectId, file, name, caption }) {
   const entry = {
     file: safe,
     name: name ? basename(name) : safe,
-    kind: isImageFile(safe) ? 'image' : 'file',
+    kind: sharedFileKind(safe),
     caption: typeof caption === 'string' ? caption.slice(0, 500) : '',
     size: statSync(full).size,
     createdAt: new Date().toISOString(),
@@ -219,6 +235,9 @@ export function clearSharedFiles(projectId) {
   try { rmSync(projectDir(projectId), { recursive: true, force: true }); } catch {}
 }
 
-export function sharedImageMime(file) {
-  return IMAGE_MIME[extname(file).toLowerCase()] ?? null;
+// The type a previewed file is served with, or null for a download.
+export function sharedMediaMime(file) {
+  const ext = extname(file).toLowerCase();
+  for (const types of Object.values(MEDIA)) if (ext in types) return types[ext];
+  return null;
 }
