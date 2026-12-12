@@ -52,3 +52,12 @@ test('asleep only with both annotations', () => {
   assert.equal(isAsleep({ metadata: { annotations: { [STATE]: 'asleep' } } }), false);
   assert.equal(isAsleep({ metadata: { annotations: { [STATE]: 'asleep', [SAVED_POD]: '{}' } } }), true);
 });
+
+test('the quiet time: the caller\'s, else idle sandboxes\', else 30 minutes', async () => {
+  const { quietMs, MAX_QUIET_MINUTES } = await import('../src/runtime/k8s/stack-sleep.js');
+  assert.equal(quietMs(undefined, 0), 30 * 60_000);
+  assert.equal(quietMs(null, 45), 45 * 60_000);
+  assert.equal(quietMs(60, 45), 60 * 60_000);
+  assert.equal(quietMs(5, 45), 5 * 60_000, 'shorter than the sandboxes\' too: the caller knows');
+  for (const bad of [0, -1, '30', NaN, Infinity, MAX_QUIET_MINUTES + 1]) assert.equal(quietMs(bad, 30), null, String(bad));
+});

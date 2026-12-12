@@ -89,22 +89,22 @@ test('a wildcard maps nothing by itself; names under it are attached like any do
 test('what a typed hostname would be, from the list', async () => {
   const { classifyHostname } = await import('../../frontend/src/domain-hostname.js');
   const list = [
-    { name: 'timmisiak.com', status: 'active', release: 'site', under: null },
-    { name: '*.timmisiak.com', status: 'active', release: null, under: null },
-    { name: 'test.timmisiak.com', status: 'active', release: 'divebot', under: '*.timmisiak.com' },
-    { name: '*.timmisiak.dev', status: 'pending', release: null, under: null },
+    { name: 'example.com', status: 'active', release: 'site', under: null },
+    { name: '*.example.com', status: 'active', release: null, under: null },
+    { name: 'test.example.com', status: 'active', release: 'myapp', under: '*.example.com' },
+    { name: '*.example.edu', status: 'pending', release: null, under: null },
     { name: 'plain.example.org', status: 'pending', release: null, under: null },
   ];
-  const k = h => { const c = classifyHostname(h, list, 'divebot'); return [c.kind, c.via ?? c.apex ?? c.from ?? null]; };
+  const k = h => { const c = classifyHostname(h, list, 'myapp'); return [c.kind, c.via ?? c.apex ?? c.from ?? null]; };
   assert.deepEqual(k(''), ['empty', null]);
   assert.deepEqual(k('not a host'), ['invalid', null]);
-  assert.deepEqual(k('HTTPS://Test.timmisiak.com/x'), ['dup', '*.timmisiak.com']);
-  assert.deepEqual(k('timmisiak.com'), ['inuse', 'timmisiak.com']);
-  assert.equal(classifyHostname('timmisiak.com', list, 'divebot').from, 'site');
-  assert.deepEqual(k('docs.timmisiak.com'), ['covered', '*.timmisiak.com']);
-  assert.deepEqual(k('docs.timmisiak.dev'), ['unverified', '*.timmisiak.dev']);
+  assert.deepEqual(k('HTTPS://Test.example.com/x'), ['dup', '*.example.com']);
+  assert.deepEqual(k('example.com'), ['inuse', 'example.com']);
+  assert.equal(classifyHostname('example.com', list, 'myapp').from, 'site');
+  assert.deepEqual(k('docs.example.com'), ['covered', '*.example.com']);
+  assert.deepEqual(k('docs.example.edu'), ['unverified', '*.example.edu']);
   assert.deepEqual(k('plain.example.org'), ['unverified', 'plain.example.org']);
-  assert.deepEqual(k('a.b.timmisiak.com'), ['deep', 'timmisiak.com']);
+  assert.deepEqual(k('a.b.example.com'), ['deep', 'example.com']);
   assert.deepEqual(k('x.plain.example.org'), ['deep', 'plain.example.org']);
   assert.deepEqual(k('shop.example.net'), ['foreign', 'example.net']);
 });

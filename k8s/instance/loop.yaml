@@ -42,6 +42,8 @@ spec:
             - { name: LOOP_USERNS, value: "__USERNS__" }
             - { name: LOOP_KVM_WORLD_RW, value: "__KVM_WORLD_RW__" }
             - { name: LOOP_GPU_COUNT, value: "__GPU_COUNT__" }
+            # Node's libuv: its io_uring backend can spin the event loop at 100% CPU
+            # on 6.x kernels while the server stops answering.
             - { name: UV_USE_IO_URING, value: "0" }
             - { name: GITHUB_APP_PRIVATE_KEY_PATH, value: /secrets/github-app.pem }
           readinessProbe:

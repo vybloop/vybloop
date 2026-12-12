@@ -10,6 +10,7 @@ import { sessionSpec, installAgentConfigs, setSandboxApi } from './agent-cli.js'
 import { agentsReady, ensureAgents, updateAgents, updateAgentsWhenDue, agentsInstalling } from './agent-toolchain.js';
 import { runtime } from './runtime/index.js';
 import { stackPlan } from './runtime/k8s/stack-plan.js';
+import { quietMs, MAX_QUIET_MINUTES } from './runtime/k8s/stack-sleep.js';
 import { isTranslateError } from './runtime/k8s/compose.js';
 import {
   readSandboxConfig, writeSandboxConfig, readSandboxFragment, removeSandboxFragment,
@@ -747,10 +748,9 @@ const stackSleepOn = () => process.env.LOOP_STACK_SLEEP === '1';
 const wakes = new Map(); // id -> promise of { ready }
 
 // Why a project's dev stack should keep running now, or null. Its terminals
-// and agent count, quiet for as long as idle sandboxes are given
-// (LOOP_SANDBOX_IDLE_MINUTES, else 30 min), and so does its pod's age.
-async function whyAwake(id) {
-  const quietMs = (idleMinutes() || 30) * 60_000;
+// and agent count, quiet for quietMs (stack-sleep.js quietMs), and so does
+// its pod's age.
+async function whyAwake(id, quietMs) {
   const project = await getProject(id);
   if (project.keepRunning) return 'Keep running is on';
   if (project.status !== 'running' || runtime.stackStarting(id)) return 'it isn\'t running, or is starting';
@@ -770,12 +770,14 @@ app.post('/api/projects/:id/sleep', async (req, res) => {
   const id = req.params.id;
   const project = await getProject(id);
   if (!project) return res.status(404).json({ error: 'not found' });
+  const quiet = quietMs(req.body?.quietMinutes, idleMinutes());
+  if (quiet === null) return res.status(400).json({ error: `quietMinutes must be a number of minutes, at most ${MAX_QUIET_MINUTES}` });
   if (project.status === 'asleep') return res.json({ status: 'asleep' });
   if (wakes.has(id)) return res.status(409).json({ error: 'it is waking' });
-  const why = await whyAwake(id);
+  const why = await whyAwake(id, quiet);
   if (why) return res.status(409).json({ error: why });
   try {
-    await runtime.stackSleep(id, { minAgeMs: (idleMinutes() || 30) * 60_000 });
+    await runtime.stackSleep(id, { minAgeMs: quiet });
   } catch (err) {
     if (err.status === 409) return res.status(409).json({ error: err.message });
     console.error(`[sleep] ${id}:`, err.message);

@@ -60,6 +60,17 @@ export async function stackAsleep(id) {
   return isAsleep(await service(id));
 }
 
+// How long a project must have been quiet before its dev stack may sleep:
+// what the caller asked (`quietMinutes` in the sleep request, it knows how
+// long the app has gone unused), else what idle sandboxes are given
+// (LOOP_SANDBOX_IDLE_MINUTES), else 30 minutes. null: not a valid request.
+export const MAX_QUIET_MINUTES = 7 * 24 * 60;
+export function quietMs(requested, idleMinutes) {
+  if (requested === undefined || requested === null) return (idleMinutes || 30) * 60_000;
+  if (typeof requested !== 'number' || !Number.isFinite(requested) || requested <= 0 || requested > MAX_QUIET_MINUTES) return null;
+  return requested * 60_000;
+}
+
 // Throws with .status 409 when it can't: the pod isn't running, or nothing
 // could wake it (it publishes no port through a Service).
 // minAgeMs: refuse a pod younger than this.
